@@ -1,13 +1,21 @@
 {
     "name": "kargnas/laravel-ai-translator",
     "version": "1.7.26",
-    "description": "AI-powered translation tool for Laravel language files",
+    "description": "Fill missing Laravel translations with AI in your CI/CD and deploy pipelines",
     "keywords": [
         "kargnas",
         "laravel-ai-translator",
+        "laravel",
         "ai",
         "translator",
         "translate",
+        "translation",
+        "localization",
+        "i18n",
+        "ci",
+        "github-actions",
+        "deployment",
+        "openrouter",
         "gpt",
         "claude"
     ],

@@ -56,6 +56,10 @@ class TranslateStrings extends Command
     // instead of ending in a green "completed" banner (issue #20).
     protected int $failedChunkCount = 0;
 
+    // A requested --locale that does not exist (often a typo) must fail the run too,
+    // so a misconfigured pipeline cannot pass with nothing translated.
+    protected bool $setupFailed = false;
+
     /**
      * Token usage tracking
      */
@@ -117,8 +121,8 @@ class TranslateStrings extends Command
         // Set source directory
         $this->sourceDirectory = config('ai-translator.source_directory');
 
-        // Check if running in non-interactive mode
-        $nonInteractive = $this->option('non-interactive');
+        // Laravel's -n/--no-interaction means the same as --non-interactive.
+        $nonInteractive = $this->option('non-interactive') || ! $this->input->isInteractive();
 
         // Select source language
         if ($nonInteractive || $this->option('source')) {
@@ -127,10 +131,11 @@ class TranslateStrings extends Command
                 $this->colors['reset'].$this->colors['bold'].$this->sourceLocale.
                 $this->colors['reset']);
         } else {
+            // Without a terminal (closed stdin) the prompt falls back to this default.
             $this->sourceLocale = $this->choiceLanguages(
                 $this->colors['yellow'].'Choose a source language to translate from'.$this->colors['reset'],
                 false,
-                'en'
+                config('ai-translator.source_locale', 'en')
             );
         }
 
@@ -185,7 +190,7 @@ class TranslateStrings extends Command
         // Execute translation
         $this->translate($maxContextItems);
 
-        return $this->failedChunkCount > 0 ? 1 : 0;
+        return $this->failedChunkCount > 0 || $this->setupFailed ? 1 : 0;
     }
 
     /**
@@ -239,7 +244,7 @@ class TranslateStrings extends Command
     public function translate(int $maxContextItems = 100): void
     {
         // 커맨드라인에서 지정된 로케일 가져오기
-        $specifiedLocales = $this->option('locale');
+        $specifiedLocales = $this->requestedLocales();
 
         // 사용 가능한 모든 로케일 가져오기
         $availableLocales = $this->getExistingLocales();
@@ -443,9 +448,11 @@ class TranslateStrings extends Command
 
         // Completion banner: red when any chunk failed so a failed run can never
         // end looking green (issue #20).
-        if ($this->failedChunkCount > 0) {
+        if ($this->failedChunkCount > 0 || $this->setupFailed) {
             $this->line("\n".$this->colors['red_bg'].$this->colors['white'].$this->colors['bold'].' Translation finished with failures '.$this->colors['reset']);
-            $this->line($this->colors['red'].'Failed chunks: '.$this->colors['reset'].$this->failedChunkCount);
+            if ($this->failedChunkCount > 0) {
+                $this->line($this->colors['red'].'Failed chunks: '.$this->colors['reset'].$this->failedChunkCount);
+            }
         } else {
             $this->line("\n".$this->colors['green_bg'].$this->colors['white'].$this->colors['bold'].' All translations completed '.$this->colors['reset']);
         }
@@ -695,9 +702,9 @@ class TranslateStrings extends Command
     {
         $root = $this->sourceDirectory;
         $directories = array_diff(scandir($root), ['.', '..']);
-        // 디렉토리만 필터링하고 _로 시작하는 디렉토리 제외
+        // 디렉토리만 필터링하고 _로 시작하는 디렉토리와 패키지 번역용 lang/vendor 제외
         $directories = array_filter($directories, function ($directory) use ($root) {
-            return is_dir($root.'/'.$directory) && ! str_starts_with($directory, '_');
+            return is_dir($root.'/'.$directory) && ! str_starts_with($directory, '_') && $directory !== 'vendor';
         });
 
         return collect($directories)->values()->toArray();
@@ -747,10 +754,19 @@ class TranslateStrings extends Command
         }
 
         if (! empty($invalidLocales)) {
+            $this->setupFailed = true;
             $this->warn('The following locales are invalid or not available: '.implode(', ', $invalidLocales));
             $this->info('Available locales: '.implode(', ', $availableLocales));
         }
 
         return $validLocales;
+    }
+
+    /**
+     * Accept both --locale=ko --locale=ja and the documented --locale=ko,ja.
+     */
+    protected function requestedLocales(): array
+    {
+        return array_values(array_filter(array_map('trim', explode(',', implode(',', (array) $this->option('locale'))))));
     }
 }

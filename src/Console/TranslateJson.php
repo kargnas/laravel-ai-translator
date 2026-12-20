@@ -49,6 +49,10 @@ class TranslateJson extends Command
     // instead of ending in a green "completed" banner (issue #20).
     protected int $failedChunkCount = 0;
 
+    // A missing source JSON file must fail the run too, so a misconfigured
+    // pipeline cannot pass with nothing translated.
+    protected bool $setupFailed = false;
+
     /**
      * Token usage tracking
      */
@@ -106,8 +110,8 @@ class TranslateJson extends Command
 
         $this->sourceDirectory = config('ai-translator.source_directory');
 
-        // Check if running in non-interactive mode
-        $nonInteractive = $this->option('non-interactive');
+        // Laravel's -n/--no-interaction means the same as --non-interactive.
+        $nonInteractive = $this->option('non-interactive') || ! $this->input->isInteractive();
 
         // Select source language
         if ($nonInteractive || $this->option('source')) {
@@ -116,10 +120,11 @@ class TranslateJson extends Command
                 $this->colors['reset'].$this->colors['bold'].$this->sourceLocale.
                 $this->colors['reset']);
         } else {
+            // Without a terminal (closed stdin) the prompt falls back to this default.
             $this->sourceLocale = $this->choiceLanguages(
                 $this->colors['yellow'].'Choose a source language to translate from'.$this->colors['reset'],
                 false,
-                'en'
+                config('ai-translator.source_locale', 'en')
             );
         }
 
@@ -174,7 +179,7 @@ class TranslateJson extends Command
         // Execute translation
         $this->translate($maxContextItems);
 
-        return $this->failedChunkCount > 0 ? 1 : 0;
+        return $this->failedChunkCount > 0 || $this->setupFailed ? 1 : 0;
     }
 
     /**
@@ -228,7 +233,7 @@ class TranslateJson extends Command
     public function translate(int $maxContextItems = 100): void
     {
         // Get specified locales from command line
-        $specifiedLocales = $this->option('locale');
+        $specifiedLocales = $this->requestedLocales();
 
         // Get all available locales
         $availableLocales = $this->getExistingLocales();
@@ -277,9 +282,11 @@ class TranslateJson extends Command
 
         // Completion banner: red when any chunk failed so a failed run can never
         // end looking green (issue #20).
-        if ($this->failedChunkCount > 0) {
+        if ($this->failedChunkCount > 0 || $this->setupFailed) {
             $this->line("\n".$this->colors['red_bg'].$this->colors['white'].$this->colors['bold'].' Translation finished with failures '.$this->colors['reset']);
-            $this->line($this->colors['red'].'Failed chunks: '.$this->colors['reset'].$this->failedChunkCount);
+            if ($this->failedChunkCount > 0) {
+                $this->line($this->colors['red'].'Failed chunks: '.$this->colors['reset'].$this->failedChunkCount);
+            }
         } else {
             $this->line("\n".$this->colors['green_bg'].$this->colors['white'].$this->colors['bold'].' All translations completed '.$this->colors['reset']);
         }
@@ -306,6 +313,7 @@ class TranslateJson extends Command
     {
         $sourceFile = "{$this->sourceDirectory}/{$this->sourceLocale}.json";
         if (! file_exists($sourceFile)) {
+            $this->setupFailed = true;
             $this->error("Source file not found: {$sourceFile}");
 
             return ['stringCount' => 0, 'translatedCount' => 0];
@@ -611,6 +619,14 @@ class TranslateJson extends Command
         }
 
         return $validLocales;
+    }
+
+    /**
+     * Accept both --locale=ko --locale=ja and the documented --locale=ko,ja.
+     */
+    protected function requestedLocales(): array
+    {
+        return array_values(array_filter(array_map('trim', explode(',', implode(',', (array) $this->option('locale'))))));
     }
 
     public function getExistingLocales(): array

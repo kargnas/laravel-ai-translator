@@ -123,6 +123,10 @@ class TranslateStrings extends Command
 
         // Laravel's -n/--no-interaction means the same as --non-interactive.
         $nonInteractive = $this->option('non-interactive') || ! $this->input->isInteractive();
+        if ($nonInteractive) {
+            // Later prompts, such as the large-file confirmation, then take their defaults instead of waiting on stdin.
+            $this->input->setInteractive(false);
+        }
 
         // Select source language
         if ($nonInteractive || $this->option('source')) {

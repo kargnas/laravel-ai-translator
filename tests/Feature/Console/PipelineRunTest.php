@@ -2,10 +2,13 @@
 
 namespace Tests\Feature\Console;
 
+use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use Kargnas\LaravelAiTranslator\Console\TranslateStrings;
+use Symfony\Component\Console\Input\ArrayInput;
+use Symfony\Component\Console\Output\BufferedOutput;
 
 use function Pest\Laravel\artisan;
 
@@ -15,6 +18,42 @@ use function Pest\Laravel\artisan;
 function translationResponse(string $key, string $text): mixed
 {
     return aiTextResponse("<translations><item><key>{$key}</key><trx><![CDATA[{$text}]]></trx></item></translations>");
+}
+
+function manyStrings(int $count): array
+{
+    $strings = [];
+    for ($i = 1; $i <= $count; $i++) {
+        $strings["k{$i}"] = "Item {$i}";
+    }
+
+    return $strings;
+}
+
+function manyTranslations(string $prefix, int $count): mixed
+{
+    $items = '';
+    for ($i = 1; $i <= $count; $i++) {
+        $items .= "<item><key>{$prefix}.k{$i}</key><trx><![CDATA[항목 {$i}]]></trx></item>";
+    }
+
+    return aiTextResponse("<translations>{$items}</translations>");
+}
+
+/**
+ * Run a command the way a shell does, with stdin ready to answer the first question.
+ * Pest's artisan() mocks every question, so it cannot show whether one was asked.
+ */
+function runWithStdin(array $parameters, string $stdin): int
+{
+    $stream = fopen('php://memory', 'r+');
+    fwrite($stream, $stdin);
+    rewind($stream);
+
+    $input = new ArrayInput($parameters);
+    $input->setStream($stream);
+
+    return app(Kernel::class)->handle($input, new BufferedOutput);
 }
 
 beforeEach(function () {
@@ -107,4 +146,35 @@ test('fails when the source JSON file is missing', function () {
     artisan('ai-translator:translate-json', ['--source' => 'de', '--locale' => ['ko'], '--non-interactive' => true])
         ->expectsOutputToContain('Source file not found')
         ->assertExitCode(1);
+});
+
+test('--non-interactive does not ask before translating a large PHP file', function () {
+    File::put($this->langPath.'/en/messages.php', '<?php return '.var_export(manyStrings(501), true).';');
+    fakeAiProvider([manyTranslations('messages', 501)]);
+
+    // If the confirmation were asked, stdin would answer "no" and nothing would be translated.
+    $exitCode = runWithStdin([
+        'command' => 'ai-translator:translate',
+        '--locale' => ['ko'],
+        '--non-interactive' => true,
+        '--max-tokens-per-chunk' => 100000,
+    ], "no\n");
+
+    expect($exitCode)->toBe(0);
+    expect(include $this->langPath.'/ko/messages.php')->toHaveCount(501);
+});
+
+test('--non-interactive does not ask before translating a large JSON file', function () {
+    File::put($this->langPath.'/en.json', json_encode(manyStrings(501)));
+    fakeAiProvider([manyTranslations('en', 501)]);
+
+    $exitCode = runWithStdin([
+        'command' => 'ai-translator:translate-json',
+        '--locale' => ['ko'],
+        '--non-interactive' => true,
+        '--max-tokens-per-chunk' => 100000,
+    ], "no\n");
+
+    expect($exitCode)->toBe(0);
+    expect(json_decode(file_get_contents($this->langPath.'/ko.json'), true))->toHaveKey('k501');
 });

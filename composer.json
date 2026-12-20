@@ -1,6 +1,6 @@
 {
     "name": "kargnas/laravel-ai-translator",
-    "version": "1.7.25",
+    "version": "1.7.26",
     "description": "Fill missing Laravel translations with AI in your CI/CD and deploy pipelines",
     "keywords": [
         "kargnas",
@@ -33,8 +33,8 @@
         "php": "^8.3",
         "crowdin/crowdin-api-client": "^1.14",
         "google-gemini-php/client": "^1.0|^2.0",
-        "guzzlehttp/guzzle": "^6.0|^7.0",
-        "guzzlehttp/promises": "^1.0|^2.0",
+        "guzzlehttp/guzzle": "^6.0|^7.0|^8.0",
+        "guzzlehttp/promises": "^1.0|^2.0|^3.0",
         "illuminate/support": "^12.0|^13.0",
         "laravel/ai": "^0.11.3",
         "openai-php/client": ">=0.2 <1.0",

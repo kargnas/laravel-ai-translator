@@ -1,7 +1,7 @@
 <h1 align="center">Laravel AI Translator by kargnas</h1>
 
 <p align="center">
-AI-powered translation tool for Laravel language files
+Fill missing Laravel translations with AI in your CI/CD and deploy pipelines
 </p>
 
 <p align="center">
@@ -15,69 +15,169 @@ AI-powered translation tool for Laravel language files
 <a href="https://kargn.as/projects/laravel-ai-translator">Official Website</a>
 </p>
 
-## Releases
+Coding agents such as Claude Code and Codex now write many of the UI strings in Laravel apps, and they often add the translations in the same change. They still miss some: a locale gets skipped, or a key added later never gets translated. Running a translation command by hand matters less than it used to. Catching those gaps before they ship matters more.
 
-Pushing to `master` starts the release workflow. It waits ten minutes before releasing, and a newer push cancels the pending run and restarts the timer. Automatic releases increment the patch version.
+Laravel AI Translator runs as a step in your pipeline. It finds keys that exist in your source language but are missing in a target language, translates only those keys with an AI model, and writes them back to your `lang` files.
 
-Maintainers can also run the `Release` workflow manually and choose a patch, minor, or major increment. Manual releases use the same ten-minute quiet period. Before publishing, the workflow runs the package tests and PHPStan, updates the version in `composer.json`, commits it, and creates a matching `MAJOR.MINOR.PATCH` tag and GitHub Release.
+- `--non-interactive` turns off every prompt, and a failed translation exits with `1`, so a broken step stops the job.
+- It sends only the keys that need work: missing ones, plus ones whose source text changed when earlier runs left a record. When nothing needs work, it makes no API calls and changes no files.
+- The job log shows token usage and cost for each locale.
+- It works with PHP files (`lang/en/*.php`) and JSON files (`lang/en.json`).
 
-## 🔄 Recent Updates
+## Quick start: GitHub Actions
 
-- 🔍 **Find & Remove Unused Translations**: New `ai-translator:find-unused` command to detect and optionally remove unused translation keys
-  - Scans your codebase for actual translation usage
-  - Supports file type-specific comment detection (PHP, JS, JSX, Vue, Blade)
-  - Automatic backup before deletion
-  - Removes keys from both source and target languages
-  - Progress bars for better UX
-- 🧹 **Enhanced Clean Command**: Improved pattern matching and backup handling
-  - More precise file pattern matching (no more subdirectory confusion)
-  - Better handling of backup directories
-  - Strict path matching to prevent unintended deletions
-- 🔁 **Parallel Translation**: Translate multiple locales concurrently with the `translate-parallel` command
-- **AI Providers**: Uses OpenRouter by default while retaining direct OpenAI, Anthropic, and Gemini support
-  - Uses the official Laravel AI SDK for OpenRouter with Claude Opus 5 as the default model
-  - Supports GPT-5.6 Sol and Gemini 3.7 Flash model IDs
-  - Supports streaming responses and reasoning callbacks
-  - Loads pricing from OpenRouter for every provider and caches the catalog for six hours
-- **Visual Logging Improvements**: Completely redesigned logging system
-  - 🎨 Beautiful color-coded console output
-  - 📊 Real-time progress indicators
-  - 🔍 Detailed token usage tracking with visual stats
-  - 💫 Animated status indicators for long-running processes
-- **Performance Improvements**: Enhanced translation processing efficiency and reduced API calls
-- **Better Error Handling**: Improved error handling and recovery mechanisms
-- **Code Refactoring**: Major code restructuring for better maintainability
-  - Separated services into dedicated classes
-  - Improved token usage tracking and reporting
-  - Enhanced console output formatting
-- **Testing Improvements**: Added comprehensive test suite using Pest
-  - XML parsing validation tests
-  - Line break handling in CDATA
-  - XML comment tag support
-  - Multiple translation items processing
-- **XML Processing**: Enhanced XML and AI response parsing system for more reliable translations
+This workflow runs whenever files under `lang/` change on `main`. It fills the missing translations and commits them back to the branch.
 
-## Overview
+1. Install the package:
+
+   ```bash
+   composer require kargnas/laravel-ai-translator
+   ```
+
+2. Make sure every target locale exists. The commands translate into the locales they find, and an empty directory or an empty JSON object is enough:
+
+   ```text
+   lang/
+   ├── en/messages.php   # source strings (PHP)
+   ├── en.json           # source strings (JSON)
+   ├── ko/.gitkeep       # target locale for PHP files
+   └── ko.json           # target locale for JSON strings, starting as {}
+   ```
+
+3. Add an [OpenRouter API key](https://openrouter.ai/settings/keys) as a repository secret named `OPENROUTER_API_KEY`.
+
+4. Add `.github/workflows/translations.yml`:
+
+```yaml
+name: Translations
+
+on:
+  push:
+    branches: [main]
+    paths: ['lang/**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: translations
+  cancel-in-progress: false
+
+jobs:
+  translate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+
+      - run: composer install --no-interaction --prefer-dist --no-progress
+
+      - name: Fill missing translations
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          CACHE_STORE: array
+        run: |
+          php artisan ai-translator:translate --non-interactive
+          php artisan ai-translator:translate-json --non-interactive
+
+      - name: Commit translations
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add lang
+          git diff --cached --quiet && exit 0
+          git commit -m "Fill missing translations"
+          git pull --rebase
+          git push
+```
+
+What the workflow relies on:
+
+- `--non-interactive` skips every prompt. Without it (or Laravel's `-n`), the command waits for answers, and the job can hang until it times out.
+- `CACHE_STORE: array` lets the cost report run without a database. The default Laravel cache store needs one, and a fresh checkout usually has none. Translation works either way.
+- The commit step does nothing when no file changed. `git pull --rebase` picks up commits pushed while the job ran.
+- If you use only PHP files or only JSON files, you can drop the other command.
+
+Good to know:
+
+- Commits pushed with the default `GITHUB_TOKEN` [don't start new workflow runs](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow). The translation commit won't trigger this workflow again, and it won't trigger a deploy that runs on push either. The translations go out with your next deploy.
+- If `main` is protected, push to a branch and open a pull request instead. That variant is not part of the tested example.
+- The default model is `anthropic/claude-opus-5`. To use another one, publish the config and set `ai.model` (see [Configuration](#configuration)).
+
+## Run it in a deploy script
+
+You can also fill translations while a release is being built, right after Composer:
+
+```bash
+composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader
+php artisan ai-translator:translate --non-interactive
+php artisan ai-translator:translate-json --non-interactive
+```
+
+- `OPENROUTER_API_KEY` must be set in the environment or `.env` where these commands run.
+- Keep the package in `require`. After `composer install --no-dev`, a `require-dev` install has no `ai-translator` commands, and the step fails.
+- A failed request exits with `1`. If a missing translation shouldn't block a release, append `|| true` to the commands.
+- Strings translated here are not committed. Read the next section before you rely on this.
+
+Where the commands go on common platforms (not tested on these platforms):
+
+- Laravel Forge: in the deploy script, after `composer install`.
+- Envoyer: in a deployment hook that runs after "Install Composer Dependencies".
+- Laravel Vapor: in the `build` list of `vapor.yml`. Build steps run on the machine that runs `vapor deploy`, so the API key has to be available there.
+
+## Commit the results or keep them in the build?
+
+Commit them with the workflow above when you can:
+
+- Each string is translated once, and its wording stays the same from deploy to deploy.
+- Translations are reviewed and versioned like any other change.
+- Deploys don't call the AI, so an API outage can't block a release.
+
+Translating only during the deploy works as a safety net, but it has costs:
+
+- Releases built from a fresh checkout (zero-downtime deploys, container images) translate the same missing keys again on every deploy, and you pay each time.
+- In-place deploys keep the generated files, but they leave local changes on the server. When a later commit changes the same file, `git pull` refuses to merge and the deploy fails.
+
+## How it behaves in a pipeline
+
+- **Prompts:** `--non-interactive` or `-n` skips every prompt, including the large-file confirmation, and uses `source_locale` from the config. Without either flag, the command asks questions, and a job without a terminal can wait until it times out.
+- **Exit code:** `1` when a request fails (network error, invalid key, a model your OpenRouter account blocks), when a locale passed with `--locale` doesn't exist, or when the source JSON file is missing. Otherwise `0`, including runs with nothing to translate and projects without JSON files.
+- **What gets translated:** keys that exist in the source locale but not in the target file. On a fresh checkout, existing translations, including the ones your agent wrote, are left alone.
+- **Repeated runs:** when nothing needs work, there are no API calls and no file changes.
+- **Changed source text:** each run records source checksums in `storage/app/private/ai-translator/state` (the `local` disk). A fresh CI checkout has no such record, so it does not notice that an English string changed. To refresh a translation there, delete the key from the target files, or update every locale in the same change. The next run fills deleted keys.
+- **Where the record survives** (your machine, in-place deploys, deploy tools that share `storage` between releases): keys whose source text changed are sent again, and the returned text replaces the existing translation, including edits made by hand or by an agent. The old translation goes along as context, so the model may return it unchanged.
+- **File format:** a target file that receives new strings is rewritten. PHP files get a generated-file header with a timestamp, JSON files get a `_comment` key, and nested PHP arrays are written as dot keys while `dot_notation` is on (the default). Expect that diff on the first run.
+- **Cost:** each locale prints its token usage and `Total Cost`. In our tests, filling one to four short strings per locale cost between $0.002 and $0.007 with `google/gemini-3.7-flash`. The price depends on the model. Prices come from the OpenRouter catalog and are cached with your Laravel cache store.
+- **Secrets:** the only secret is the API key, read from `OPENROUTER_API_KEY` or the variable your provider config names.
+- **Retries and timeouts:** each request is tried once by default. For CI, set `'retries' => 3` under `ai` in the config. Retries start immediately, without backoff. A request times out after 120 seconds.
+- **Locales in parallel:** `translate-parallel` runs one process per locale, five at a time (`--max-processes`). It exits with `1` if any locale fails.
+- **Large files:** a file with more than 500 strings to translate asks for confirmation, and `--non-interactive` answers yes. The first run on a large project can be expensive, so run it once on its own and check the cost before you automate it.
+
+## Working with coding agents
+
+Tell your agent what the pipeline does so the two don't work against each other. For example, in `AGENTS.md` or `CLAUDE.md`:
+
+```markdown
+## Translations
+- Add new UI strings to `lang/en` (or `lang/en.json`) first. Translating them into other locales is optional; CI fills the missing ones.
+- When you change the English text of an existing key, update that key in every locale or delete it there so CI translates it again.
+```
+
+## How it translates
 
 ![Laravel AI Translator Example](docs/example.webp)
 
-Laravel AI Translator is a powerful tool designed to streamline the localization process in Laravel projects. It automates the tedious task of translating strings across multiple languages, leveraging advanced AI models to provide high-quality, context-aware translations.
-
-Key benefits:
-
-- Time-saving: Translate all your language files with one simple command
-- AI-powered: Uses current frontier models such as Claude Opus 5, GPT-5.6 Sol, and Gemini 3.7 Flash
-- Smart context understanding: Accurately captures nuances, technical terms, and Laravel-specific expressions
-- Seamless integration: Works within your existing Laravel project structure, preserving complex language file structures
-
-Whether you're working on a personal project or a large-scale application, Laravel AI Translator simplifies the internationalization process, allowing you to focus on building great features instead of wrestling with translations.
-
-## Key Features
+It uses current frontier models such as Claude Opus 5, GPT-5.6 Sol, and Gemini 3.7 Flash, with a prompt built for Laravel language files.
 
 - Automatically detects all language folders in your `lang` directory
 - Translates PHP language files from a source language (default: English) to all other languages
 - Supports multiple AI providers for intelligent, context-aware translations
-- Preserves variables, HTML tags, pluralization codes, and nested structures
+- Preserves variables, HTML tags, and pluralization codes. Nested arrays are written as dot keys unless you set `dot_notation` to `false`
 - Maintains consistent tone and style across translations
 - Supports custom translation rules for enhanced quality and project-specific requirements
 - Efficiently processes large language files, saving time and effort
@@ -95,54 +195,10 @@ Also, this tool is designed to translate your language files intelligently:
 
 Do you want to know how this works? See the prompt in `src/AI`.
 
-## Custom Language Styles
-
-In addition to standard language translations, this package now supports custom language styles, allowing for unique and creative localizations.
-
-### Built-in Styles
-
-The package includes several built-in language styles:
-
-- `ko_kp`: North Korean style Korean
-- Various regional dialects and language variants
-
-These are automatically available and don't require additional configuration.
-
-### Custom Style Example: Reddit English
-
-As an demonstration of custom styling capabilities, we've implemented a "Reddit style" English:
-
-This style mimics the casual, often humorous language found on Reddit, featuring:
-
-- Liberal use of sarcasm
-- Internet slang and meme references
-- Playful skepticism
-
-Example configuration:
-
-```php
-'locale_names' => [
-    'en_reddit' => 'English (Reddit)',
-],
-'additional_rules' => [
-    'en_reddit' => [
-        "- Incorporate sarcasm and exaggeration",
-        "- Use popular internet slang and meme references",
-        "- Add humorous calls for sources on obvious statements",
-    ],
-],
-```
-
-### Creating Custom Styles
-
-You can create your own custom language styles by adding new entries to the `locale_names` and `additional_rules` in the configuration. This allows you to tailor translations to specific audiences or platforms.
-
-These custom styles offer creative ways to customize your translations, adding a unique flair to your localized content. Use responsibly to enhance user engagement while maintaining clarity and appropriateness for your audience.
-
-## Prerequisites
+## Requirements
 
 - PHP 8.3 or higher
-- Laravel 12.0 or higher
+- Laravel 12 or 13
 
 ## Installation
 
@@ -172,7 +228,7 @@ These custom styles offer creative ways to customize your translations, adding a
 
 5. You're now ready to use the Laravel AI Translator!
 
-## Usage
+## Command-line usage
 
 To translate your language files, run the following command:
 
@@ -301,7 +357,7 @@ php artisan ai-translator:clean enums --dry-run
 ```
 
 The command automatically:
-- Creates backups in `lang/backup/` before deletion (unless `--no-backup` is used)
+- Creates backups in `lang/_backup/` before deletion (unless `--no-backup` is used)
 - Uses strict pattern matching (no wildcards in subdirectories)
 - Excludes backup directories from being treated as locales
 - Shows detailed statistics before performing deletions
@@ -536,6 +592,50 @@ return [
 
 Make sure to set your chosen AI provider's API key in your `.env` file.
 
+## Custom Language Styles
+
+In addition to standard language translations, this package now supports custom language styles, allowing for unique and creative localizations.
+
+### Built-in Styles
+
+The package includes several built-in language styles:
+
+- `ko_kp`: North Korean style Korean
+- Various regional dialects and language variants
+
+These are automatically available and don't require additional configuration.
+
+### Custom Style Example: Reddit English
+
+As an demonstration of custom styling capabilities, we've implemented a "Reddit style" English:
+
+This style mimics the casual, often humorous language found on Reddit, featuring:
+
+- Liberal use of sarcasm
+- Internet slang and meme references
+- Playful skepticism
+
+Example configuration:
+
+```php
+'locale_names' => [
+    'en_reddit' => 'English (Reddit)',
+],
+'additional_rules' => [
+    'en_reddit' => [
+        "- Incorporate sarcasm and exaggeration",
+        "- Use popular internet slang and meme references",
+        "- Add humorous calls for sources on obvious statements",
+    ],
+],
+```
+
+### Creating Custom Styles
+
+You can create your own custom language styles by adding new entries to the `locale_names` and `additional_rules` in the configuration. This allows you to tailor translations to specific audiences or platforms.
+
+These custom styles offer creative ways to customize your translations, adding a unique flair to your localized content. Use responsibly to enhance user engagement while maintaining clarity and appropriateness for your audience.
+
 ## Supported File Types
 
 This package supports both PHP and JSON language files used by Laravel:
@@ -556,7 +656,7 @@ php artisan ai-translator:translate-json
 This command translates root-level JSON language files like `lang/en.json`, `lang/ko.json`, etc.
 
 All translation commands support the same powerful features:
-- **Interactive language selection**: Choose source and target languages interactively
+- **Interactive language selection**: Choose source and target languages interactively, or skip every prompt with `--non-interactive`
 - **Reference language support**: Use high-quality translations as reference for better results
 - **Chunking**: Process multiple strings in batches for cost-effective API usage
 - **Progress tracking**: Real-time progress indicators with colorful console output
@@ -575,7 +675,7 @@ All translation commands support these options:
 - `--force-big-files`: Force translation of files with 500+ strings
 - `--force-retranslate`: Bypass source change detection
 - `--show-prompt`: Display AI prompts during translation
-- `--non-interactive`: Run without interactive prompts
+- `--non-interactive` (or `-n`): Run without prompts and use `source_locale` from the config. Use this in CI.
 
 ### File Structure Examples
 
@@ -617,6 +717,42 @@ lang/
 
 Choose the format that best fits your project's needs - this package handles both seamlessly!
 
+## 🔄 Recent Updates
+
+- 🔍 **Find & Remove Unused Translations**: New `ai-translator:find-unused` command to detect and optionally remove unused translation keys
+  - Scans your codebase for actual translation usage
+  - Supports file type-specific comment detection (PHP, JS, JSX, Vue, Blade)
+  - Automatic backup before deletion
+  - Removes keys from both source and target languages
+  - Progress bars for better UX
+- 🧹 **Enhanced Clean Command**: Improved pattern matching and backup handling
+  - More precise file pattern matching (no more subdirectory confusion)
+  - Better handling of backup directories
+  - Strict path matching to prevent unintended deletions
+- 🔁 **Parallel Translation**: Translate multiple locales concurrently with the `translate-parallel` command
+- **AI Providers**: Uses OpenRouter by default while retaining direct OpenAI, Anthropic, and Gemini support
+  - Uses the official Laravel AI SDK for OpenRouter with Claude Opus 5 as the default model
+  - Supports GPT-5.6 Sol and Gemini 3.7 Flash model IDs
+  - Supports streaming responses and reasoning callbacks
+  - Loads pricing from OpenRouter for every provider and caches the catalog for six hours
+- **Visual Logging Improvements**: Completely redesigned logging system
+  - 🎨 Beautiful color-coded console output
+  - 📊 Real-time progress indicators
+  - 🔍 Detailed token usage tracking with visual stats
+  - 💫 Animated status indicators for long-running processes
+- **Performance Improvements**: Enhanced translation processing efficiency and reduced API calls
+- **Better Error Handling**: Improved error handling and recovery mechanisms
+- **Code Refactoring**: Major code restructuring for better maintainability
+  - Separated services into dedicated classes
+  - Improved token usage tracking and reporting
+  - Enhanced console output formatting
+- **Testing Improvements**: Added comprehensive test suite using Pest
+  - XML parsing validation tests
+  - Line break handling in CDATA
+  - XML comment tag support
+  - Multiple translation items processing
+- **XML Processing**: Enhanced XML and AI response parsing system for more reliable translations
+
 ## TODO List
 
 We're constantly working to improve Laravel AI Translator. Here are some features and improvements we're planning:
@@ -632,6 +768,12 @@ If you'd like to contribute to any of these tasks, please feel free to submit a 
 ## Contributing
 
 Contributions are welcome! Please feel free to submit a Pull Request.
+
+## Releases (maintainers)
+
+Pushing to `master` starts the release workflow. It waits ten minutes before releasing, and a newer push cancels the pending run and restarts the timer. Automatic releases increment the patch version.
+
+Maintainers can also run the `Release` workflow manually and choose a patch, minor, or major increment. Manual releases use the same ten-minute quiet period. Before publishing, the workflow runs the package tests and PHPStan, updates the version in `composer.json`, commits it, and creates a matching `MAJOR.MINOR.PATCH` tag and GitHub Release.
 
 ## License
 

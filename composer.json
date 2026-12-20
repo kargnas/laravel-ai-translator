@@ -28,7 +28,7 @@
         "guzzlehttp/guzzle": "^6.0|^7.0",
         "guzzlehttp/promises": "^1.0|^2.0",
         "illuminate/support": "^12.0|^13.0",
-        "laravel/ai": "^0.10 || ^0.11.3",
+        "laravel/ai": "^0.11.3",
         "openai-php/client": ">=0.2 <1.0",
         "symfony/process": "^5.0|^6.0|^7.0|^8.0"
     },

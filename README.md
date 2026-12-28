@@ -500,6 +500,11 @@ This will create a `config/ai-translator.php` file where you can modify the foll
 
 - `disable_plural`: Disable pluralization. Use ":count apples" instead of ":count apple|:count apples"
 
+- `dot_notation`: The structure of translated files.
+  - `null` (default): Keep the structure. New strings are nested the way the source file nests them. A file that already uses dot notation keys keeps them.
+  - `true`: Save flat arrays with dot notation keys. A config file that you published before `null` became the default still has this value. Change it to `null` to keep nested arrays.
+  - `false`: Save nested arrays.
+
 Example configuration:
 
 ```php

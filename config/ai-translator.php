@@ -46,8 +46,9 @@ return [
     // 'skip_locales' => [],
     // 'skip_files' => [],
 
+    // null keeps the structure of your language files: new strings are nested the way the source file nests them, and a file that already uses dot notation keys keeps them.
     // If set to true, translations will be saved as flat arrays using dot notation keys. If set to false, translations will be saved as multi-dimensional arrays.
-    'dot_notation' => true,
+    'dot_notation' => null,
 
     // You can add additional custom locale names here.
     // Example: 'en_us', 'en-us', 'en_US', 'en-US'

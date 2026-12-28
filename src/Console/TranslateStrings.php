@@ -312,7 +312,7 @@ class TranslateStrings extends Command
                 $sourceStringList = $transformer->flatten();
 
                 // Load target strings (or create)
-                $targetStringTransformer = new PHPLangTransformer($outputFile);
+                $targetStringTransformer = new PHPLangTransformer($outputFile, source: $transformer);
 
                 $filePrefix = pathinfo($file, PATHINFO_FILENAME);
                 $stateStringList = [];

@@ -3,16 +3,20 @@
 namespace Kargnas\LaravelAiTranslator\Transformers;
 
 use Illuminate\Support\Facades\Config;
+use Kargnas\LaravelAiTranslator\Transformers\Concerns\KeepsFileStructure;
 
 class JSONLangTransformer
 {
+    use KeepsFileStructure;
+
     private array $content = [];
 
-    private bool $useDotNotation;
+    private ?bool $useDotNotation;
 
     public function __construct(
         public string $filePath,
         private string $sourceLanguage = 'en',
+        private ?self $source = null,
     ) {
         $this->useDotNotation = Config::get('ai-translator.dot_notation', false);
         $this->loadContent();
@@ -55,7 +59,7 @@ class JSONLangTransformer
     {
         $result = [];
         foreach ($array as $key => $value) {
-            $newKey = $prefix ? "{$prefix}.{$key}" : $key;
+            $newKey = $prefix !== '' ? "{$prefix}.{$key}" : $key;
             if (is_array($value)) {
                 $result += $this->flattenArray($value, $newKey);
             } else {
@@ -96,18 +100,22 @@ class JSONLangTransformer
 
     public function updateString(string $key, string $translated): void
     {
-        // Store flat; saveToFile() re-nests via unflattenArray when dot_notation is off,
-        // so the sentence-key guard there applies to every write path.
-        $flattened = $this->flattenArray($this->content);
-        $flattened[$key] = $translated;
-        $this->content = $flattened;
+        if ($this->useDotNotation === null) {
+            $this->placeString($key, $translated);
+        } else {
+            // Store flat; saveToFile() re-nests via unflattenArray when dot_notation is off,
+            // so the sentence-key guard there applies to every write path.
+            $flattened = $this->flattenArray($this->content);
+            $flattened[$key] = $translated;
+            $this->content = $flattened;
+        }
 
         $this->saveToFile();
     }
 
     private function saveToFile(): void
     {
-        $content = $this->useDotNotation ? $this->content : $this->unflattenArray($this->flattenArray($this->content));
+        $content = $this->useDotNotation === false ? $this->unflattenArray($this->flattenArray($this->content)) : $this->content;
 
         // Add comment at the beginning to indicate this is an auto-generated file
         $currentDate = date('Y-m-d H:i:s T');

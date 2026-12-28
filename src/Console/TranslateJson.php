@@ -320,7 +320,7 @@ class TranslateJson extends Command
         $this->displayFileInfo($sourceFile, $locale, $targetFile);
 
         $sourceTransformer = new JSONLangTransformer($sourceFile);
-        $targetTransformer = new JSONLangTransformer($targetFile);
+        $targetTransformer = new JSONLangTransformer($targetFile, source: $sourceTransformer);
 
         $sourceStrings = $sourceTransformer->flatten();
         $stateStringList = $sourceStrings;

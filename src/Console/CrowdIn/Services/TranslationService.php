@@ -160,6 +160,10 @@ class TranslationService
                     } catch (\Exception $e) {
                         $this->command->error('Translation failed: '.$e->getMessage());
                     }
+
+                    foreach ($translator->getFailures() as $key => $reason) {
+                        $this->command->warn("    ✗ {$key} was not saved: {$reason}");
+                    }
                 });
         }
     }

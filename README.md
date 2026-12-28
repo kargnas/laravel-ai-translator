@@ -183,7 +183,7 @@ It uses current frontier models such as Claude Opus 5, GPT-5.6 Sol, and Gemini 3
 - Efficiently processes large language files, saving time and effort
 - Respects Laravel's localization system, ensuring compatibility with your existing setup
 - Chunking functionality for cost-effective translations: Processes multiple strings in a single AI request, significantly reducing API costs and improving efficiency
-- String validation to ensure translation accuracy: Automatically checks and validates AI translations to catch and correct any errors or mistranslations
+- String validation to ensure translation accuracy: Checks every AI translation for missing text, lost variables, and lost HTML tags. A string that fails is not saved, and its old translation stays. The command shows the reason and exits with `1`. The next run asks again for strings that have no translation or whose source text changed. Set `ai.retries` to ask again in the same run
 
 Also, this tool is designed to translate your language files intelligently:
 
@@ -267,9 +267,10 @@ This command scans your source code to identify unused translation keys and opti
 
 #### Features
 
-- **Smart Code Scanning**: Analyzes PHP, JavaScript, Vue, and Blade files
+- **Smart Code Scanning**: Analyzes PHP, JavaScript, Vue, Svelte, and Blade files
 - **Comment Awareness**: Ignores translation keys in comments (file type specific)
-- **Dynamic Key Detection**: Recognizes template literal patterns like `${variable}`
+- **Dynamic Key Detection**: Recognizes keys built with a variable, such as `` `status.${value}` ``, `"status.{$value}"`, and `'status.'.$value`
+- **Laravel Keys**: Counts the keys that Laravel's own packages use, such as `validation.required`, as used
 - **Automatic Cleanup**: Optionally removes unused keys from all language files
 - **Backup Protection**: Creates automatic backups before deletion
 - **Source Language Support**: Removes keys from source language as well
@@ -277,7 +278,7 @@ This command scans your source code to identify unused translation keys and opti
 #### Options
 
 - `--source=LOCALE`: Source language to analyze (default: from config)
-- `--scan-path=PATH`: Directories to scan (default: app, resources/views)
+- `--scan-path=PATH`: Directories to scan (default: app, bootstrap, config, database, resources, routes)
 - `--format=FORMAT`: Output format (table, json, summary)
 - `--show-files`: Show which files contain unused translations
 - `-f|--force`: Automatically delete without confirmation
@@ -303,7 +304,7 @@ php artisan ai-translator:find-unused --format=json
 
 The command automatically:
 - Creates timestamped backups in `lang/backup-before-unused/` before deletion
-- Detects translation usage patterns in all major file types
+- Counts a key as used when the scanned code has the key or its parent group as a quoted string
 - Removes commented-out code to avoid false positives
 - Shows progress bars during deletion for better UX
 
@@ -555,6 +556,11 @@ This will create a `config/ai-translator.php` file where you can modify the foll
 - `additional_rules`: Add custom rules to the translation prompt. This is useful for customizing the style of the messages or creating entirely new language styles.
 
 - `disable_plural`: Disable pluralization. Use ":count apples" instead of ":count apple|:count apples"
+
+- `dot_notation`: The structure of translated files.
+  - `null` (default): Keep the structure. New strings are nested the way the source file nests them. A file that already uses dot notation keys keeps them.
+  - `true`: Save flat arrays with dot notation keys. A config file that you published before `null` became the default still has this value. Change it to `null` to keep nested arrays.
+  - `false`: Save nested arrays.
 
 Example configuration:
 

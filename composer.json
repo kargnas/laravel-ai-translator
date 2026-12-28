@@ -1,6 +1,6 @@
 {
     "name": "kargnas/laravel-ai-translator",
-    "version": "1.7.26",
+    "version": "1.8.0",
     "description": "Fill missing Laravel translations with AI in your CI/CD and deploy pipelines",
     "keywords": [
         "kargnas",

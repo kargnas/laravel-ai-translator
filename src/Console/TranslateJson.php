@@ -228,14 +228,14 @@ class TranslateJson extends Command
     public function translate(int $maxContextItems = 100): void
     {
         // Get specified locales from command line
-        $specifiedLocales = $this->option('locale');
+        $specifiedLocales = $this->requestedLocales();
 
         // Get all available locales
         $availableLocales = $this->getExistingLocales();
 
         // Use specified locales if provided, otherwise use all locales
         // For JSON translation, we allow non-existing target locales
-        $locales = ! empty($specifiedLocales)
+        $locales = $this->option('locale')
             ? $specifiedLocales
             : $availableLocales;
 
@@ -611,6 +611,14 @@ class TranslateJson extends Command
         }
 
         return $validLocales;
+    }
+
+    /**
+     * Accept both --locale=ko --locale=ja and the documented --locale=ko,ja.
+     */
+    protected function requestedLocales(): array
+    {
+        return array_values(array_filter(array_map('trim', explode(',', implode(',', (array) $this->option('locale'))))));
     }
 
     public function getExistingLocales(): array

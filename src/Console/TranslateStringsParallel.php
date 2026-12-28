@@ -21,17 +21,17 @@ class TranslateStringsParallel extends TranslateStrings
 
     public function translate(int $maxContextItems = 100): void
     {
-        $specifiedLocales = $this->option('locale');
+        $specifiedLocales = $this->requestedLocales();
         $nonInteractive = $this->option('non-interactive');
         $availableLocales = $this->getExistingLocales();
 
-        if (! $nonInteractive && empty($specifiedLocales)) {
+        if (! $nonInteractive && ! $this->option('locale')) {
             $locales = $availableLocales;
             $this->info($this->colors['green'].'✓ Selected locales: '.
                 $this->colors['reset'].$this->colors['bold'].implode(', ', $locales).
                 $this->colors['reset']);
         } else {
-            $locales = ! empty($specifiedLocales)
+            $locales = $this->option('locale')
                 ? $this->validateAndFilterLocales($specifiedLocales, $availableLocales)
                 : $availableLocales;
         }

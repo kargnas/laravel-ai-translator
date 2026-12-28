@@ -239,13 +239,13 @@ class TranslateStrings extends Command
     public function translate(int $maxContextItems = 100): void
     {
         // 커맨드라인에서 지정된 로케일 가져오기
-        $specifiedLocales = $this->option('locale');
+        $specifiedLocales = $this->requestedLocales();
 
         // 사용 가능한 모든 로케일 가져오기
         $availableLocales = $this->getExistingLocales();
 
         // 지정된 로케일이 있으면 검증하고 사용, 없으면 모든 로케일 사용
-        $locales = ! empty($specifiedLocales)
+        $locales = $this->option('locale')
             ? $this->validateAndFilterLocales($specifiedLocales, $availableLocales)
             : $availableLocales;
 
@@ -752,5 +752,13 @@ class TranslateStrings extends Command
         }
 
         return $validLocales;
+    }
+
+    /**
+     * Accept both --locale=ko --locale=ja and the documented --locale=ko,ja.
+     */
+    protected function requestedLocales(): array
+    {
+        return array_values(array_filter(array_map('trim', explode(',', implode(',', (array) $this->option('locale'))))));
     }
 }

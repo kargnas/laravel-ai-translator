@@ -4,11 +4,14 @@ namespace Kargnas\LaravelAiTranslator\Console;
 
 use Illuminate\Console\Command;
 use Kargnas\LaravelAiTranslator\AI\Language\LanguageConfig;
+use Kargnas\LaravelAiTranslator\Console\Concerns\RemovesJsonStrings;
 use Kargnas\LaravelAiTranslator\Transformers\JSONLangTransformer;
 use Kargnas\LaravelAiTranslator\Transformers\PHPLangTransformer;
 
 class CleanCommand extends Command
 {
+    use RemovesJsonStrings;
+
     protected $signature = 'ai-translator:clean
         {pattern? : Pattern to match files/keys (e.g., "enums" for */enums.php, "foo/bar" for subdirectory, "enums.heroes" for specific key)}
         {--s|source= : Source locale to exclude from cleaning}
@@ -396,14 +399,7 @@ class CleanCommand extends Command
 
         // For JSON files, pattern is just the key name (e.g., "Login", "Register")
         if ($type === 'json') {
-            // Pattern is a key or key prefix
-            $count = 0;
-            foreach (array_keys($flat) as $key) {
-                if (str_starts_with($key, $pattern . '.') || $key === $pattern) {
-                    $count++;
-                }
-            }
-            return $count;
+            return count(array_filter(array_keys($flat), fn ($key) => $this->matchesJsonPattern((string) $key, $pattern)));
         }
 
         // PHP file handling
@@ -589,67 +585,16 @@ class CleanCommand extends Command
             throw new \RuntimeException("File is not writable: {$file_path}");
         }
 
-        $transformer = new JSONLangTransformer($file_path);
-        $flat = $transformer->flatten();
-        $data = $this->unflattenArray($flat);
+        $this->removeJsonStrings($file_path, fn (string $key) => !$pattern || $this->matchesJsonPattern($key, $pattern));
+    }
 
-        if (!$pattern) {
-            // Remove all strings (empty object)
-            $this->saveJsonFile($file_path, []);
-            return;
-        }
-
-        $file_name = basename($file_path, '.json');
-        
-        // Handle patterns with dot notation (e.g., "ko.Login" or "ko.Login.Welcome.Message")
-        if (str_contains($pattern, '.')) {
-            // Find the first dot to separate locale from key pattern
-            $first_dot_pos = strpos($pattern, '.');
-            $locale_pattern = substr($pattern, 0, $first_dot_pos);
-            $key_pattern = substr($pattern, $first_dot_pos + 1);
-            
-            // Check if this JSON file matches the locale pattern
-            if ($file_name !== $locale_pattern) {
-                return; // File doesn't match pattern
-            }
-            
-            // If there's a key pattern, remove matching keys
-            if ($key_pattern !== '') {
-                $keys_to_remove = [];
-                
-                foreach (array_keys($data) as $key) {
-                    if (str_starts_with($key, $key_pattern . '.') || $key === $key_pattern) {
-                        $keys_to_remove[] = $key;
-                    }
-                }
-
-                foreach ($keys_to_remove as $key) {
-                    unset($data[$key]);
-                }
-            } else {
-                // No key pattern, clear entire file
-                $data = [];
-            }
-
-            $this->saveJsonFile($file_path, $data);
-            return;
-        }
-        
-        // Simple key pattern (e.g., "Login", "Register")
-        // This pattern should match keys in any JSON file
-        $keys_to_remove = [];
-        foreach (array_keys($data) as $key) {
-            if (str_starts_with($key, $pattern . '.') || $key === $pattern) {
-                $keys_to_remove[] = $key;
-            }
-        }
-        
-        if (!empty($keys_to_remove)) {
-            foreach ($keys_to_remove as $key) {
-                unset($data[$key]);
-            }
-            $this->saveJsonFile($file_path, $data);
-        }
+    /**
+     * A JSON pattern is a key or the group of a key, such as "auth" of "auth.failed".
+     * The dot of a sentence, such as "Save now.", does not make a group.
+     */
+    protected function matchesJsonPattern(string $key, string $pattern): bool
+    {
+        return $key === $pattern || preg_match('/^'.preg_quote($pattern, '/').'\.[^\s.]/', $key) === 1;
     }
 
     protected function removeKeyFromArray(array $array, string $dot_key): array
@@ -794,15 +739,6 @@ class CleanCommand extends Command
         $output .= "\n".$indent.']';
 
         return $output;
-    }
-
-    /**
-     * Save JSON language file with proper formatting
-     */
-    protected function saveJsonFile(string $file_path, array $data): void
-    {
-        $json_options = JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES;
-        file_put_contents($file_path, json_encode($data, $json_options) . "\n");
     }
 
     /**

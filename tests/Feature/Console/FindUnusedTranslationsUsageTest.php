@@ -101,6 +101,26 @@ test('a JSON key with the name of a language file does not empty that file in ot
         ->and(require "{$this->project}/lang/ko/billing.php")->toBe(['title' => '청구서']);
 });
 
+test('deleting an unused JSON key leaves every other translation as it is', function (string $unusedKey) {
+    $used = [
+        'Save now.' => '지금 저장.',
+        'Mr. Smith. Hello' => '스미스 씨, 안녕하세요',
+        'auth.failed' => '실패',
+        'nav' => ['home' => '홈'],
+    ];
+    unusedKeys($this->project, [
+        'lang/en.json' => json_encode((object) ([$unusedKey => 'x'] + $used)),
+        'lang/ko.json' => json_encode((object) ([$unusedKey => 'x'] + $used)),
+        'lang/en/shop.php' => ['title' => 'Shop'],
+        'lang/ko/shop.php' => ['title' => '가게'],
+        'app/Page.php' => "<?php __('Save now.'); __('Mr. Smith. Hello'); __('auth.failed'); __('nav.home'); __('shop.title');",
+    ], ['--force' => true]);
+
+    expect(File::json('lang/en.json'))->toBe($used)
+        ->and(File::json('lang/ko.json'))->toBe($used)
+        ->and(require "{$this->project}/lang/ko/shop.php")->toBe(['title' => '가게']);
+})->with(['Old words', 'Old sentence.', 'nav.old', '404', '0', 'empty key' => '']);
+
 test('JSON sentences are found whatever characters they have', function () {
     $sentences = ["Don't have an account?", "It's done.", 'Save (draft)', 'Say "hi"', "First line\nSecond line", 'App\Models\User'];
 

@@ -5,11 +5,14 @@ namespace Kargnas\LaravelAiTranslator\Console;
 use Composer\Autoload\ClassLoader;
 use Illuminate\Console\Command;
 use Illuminate\Support\Collection;
+use Kargnas\LaravelAiTranslator\Console\Concerns\RemovesJsonStrings;
 use Kargnas\LaravelAiTranslator\Transformers\PHPLangTransformer;
 use Kargnas\LaravelAiTranslator\Transformers\JSONLangTransformer;
 
 class FindUnusedTranslations extends Command
 {
+    use RemovesJsonStrings;
+
     protected $signature = 'ai-translator:find-unused
         {--source=en : Source language directory to analyze}
         {--scan-path=* : Directories to scan for translation usage (default: app, bootstrap, config, database, resources, routes)}
@@ -393,7 +396,7 @@ class FindUnusedTranslations extends Command
         $unusedKeys = array_filter($translationKeys, fn ($key) => !$this->isUsed((string) $key, $usageData), ARRAY_FILTER_USE_KEY);
         $usedKeys = array_diff_key($translationKeys, $unusedKeys);
 
-        // Deleting the JSON key "billing" would also delete "billing.title" in the other locales.
+        // "ai-translator:clean shop.menu" would also delete the used "shop.menu.home" in the other locales.
         return array_diff_key($unusedKeys, $this->getGroups(array_keys($usedKeys)));
     }
 
@@ -612,7 +615,6 @@ class FindUnusedTranslations extends Command
             $this->info('Preparing to delete unused translations...');
         }
         
-        // Group unused keys by file for CleanCommand pattern
         $patterns = $this->prepareCleanPatterns($unusedKeys);
         
         // First, delete from source language files
@@ -622,12 +624,14 @@ class FindUnusedTranslations extends Command
         }
         $this->deleteFromSourceLanguage($unusedKeys, $sourceLocale);
         
-        // Then, delete from other languages using CleanCommand
+        // Then, delete from other languages
         if (!$this->isTestEnvironment) {
             $this->newLine();
             $this->info('Deleting from other languages...');
         }
         
+        $this->deleteFromOtherJsonFiles($unusedKeys, $sourceLocale);
+
         if (!$this->isTestEnvironment) {
             $progressBar = $this->output->createProgressBar(count($patterns));
             $progressBar->setFormat(' %current%/%max% [%bar%] %percent:3s%% %message%');
@@ -662,17 +666,25 @@ class FindUnusedTranslations extends Command
         }
     }
     
+    /**
+     * A JSON key such as "billing" or "Save now." would read as a file name or as a path in a pattern.
+     */
     protected function prepareCleanPatterns(array $unusedKeys): array
     {
-        $patterns = [];
-        
-        foreach ($unusedKeys as $key => $data) {
-            // For PHP files, we need to create a pattern like "filename.keypath"
-            // For JSON files, the key is already in the right format
-            $patterns[] = $key;
+        return array_keys(array_filter($unusedKeys, fn ($data) => $data['type'] === 'php'));
+    }
+
+    protected function deleteFromOtherJsonFiles(array $unusedKeys, string $sourceLocale): void
+    {
+        $unusedJsonKeys = array_filter($unusedKeys, fn ($data) => $data['type'] === 'json');
+        $sourceDirectory = rtrim(config('ai-translator.source_directory', 'lang'), '/');
+
+        foreach (glob("{$sourceDirectory}/*.json") as $file) {
+            $locale = basename($file, '.json');
+            if ($locale !== $sourceLocale && !str_starts_with($locale, '_')) {
+                $this->removeJsonStrings($file, fn (string $key) => isset($unusedJsonKeys[$key]));
+            }
         }
-        
-        return array_unique($patterns);
     }
     
     protected function createBackup(): ?string
@@ -790,16 +802,8 @@ class FindUnusedTranslations extends Command
                     
                 } elseif ($firstKeyData['type'] === 'json') {
                     // Handle JSON files
-                    $transformer = new JSONLangTransformer($file);
-                    $data = $transformer->flatten();
-                    
-                    foreach ($keys as $fullKey => $keyData) {
-                        unset($data[$fullKey]);
-                        $deletedCount++;
-                    }
-                    
-                    // Save the file
-                    $this->saveJsonFile($file, $data);
+                    $this->removeJsonStrings($file, fn (string $key) => isset($keys[$key]));
+                    $deletedCount += count($keys);
                     $filesModified[] = basename($file);
                 }
             } catch (\Exception $e) {
@@ -880,12 +884,6 @@ class FindUnusedTranslations extends Command
         $output .= "\n".$indent.']';
 
         return $output;
-    }
-    
-    protected function saveJsonFile(string $file_path, array $data): void
-    {
-        $json_options = JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES;
-        file_put_contents($file_path, json_encode($data, $json_options) . "\n");
     }
     
     protected function unflattenArray(array $array): array

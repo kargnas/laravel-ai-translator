@@ -380,6 +380,42 @@ test('handles json file key removal', function () {
     expect($json)->toHaveKey('Forgot Password?');
 });
 
+test('removing a JSON key leaves the rest of the file as it is', function (string $pattern, array $removedPath) {
+    $content = [
+        '_comment' => 'Translated from en.',
+        'Old words' => '옛말',
+        'Old words again' => '또 옛말',
+        'Old words.' => '옛말.',
+        'Old words...' => '옛말...',
+        'Old words. Really?' => '옛말. 정말?',
+        'Save now.' => '지금 저장.',
+        'Mr. Smith. Hello' => '스미스 씨, 안녕하세요',
+        'auth.failed' => '실패',
+        'nav' => ['home' => '홈', 'old' => '옛 메뉴'],
+        '404' => '없음',
+    ];
+    File::put("{$this->testLangPath}/ko.json", json_encode($content));
+
+    artisan('ai-translator:clean', ['pattern' => $pattern, '--force' => true, '--no-backup' => true])->assertSuccessful();
+
+    $expected = $content;
+    if (count($removedPath) === 1) {
+        unset($expected[$removedPath[0]]);
+    } else {
+        unset($expected[$removedPath[0]][$removedPath[1]]);
+    }
+    expect(File::json("{$this->testLangPath}/ko.json"))->toBe($expected);
+})->with([
+    'words' => ['Old words', ['Old words']],
+    'sentence that ends with a period' => ['Save now.', ['Save now.']],
+    'sentence with periods in it' => ['Mr. Smith. Hello', ['Mr. Smith. Hello']],
+    'dot key' => ['auth.failed', ['auth.failed']],
+    'start of a dot key' => ['auth', ['auth.failed']],
+    'nested key' => ['nav.old', ['nav', 'old']],
+    'group' => ['nav', ['nav']],
+    'number' => ['404', ['404']],
+]);
+
 test('cleans multiple locales simultaneously', function () {
     artisan('ai-translator:clean', [
         'pattern' => 'test.hello',

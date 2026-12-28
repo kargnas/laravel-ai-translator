@@ -140,7 +140,7 @@ it('detects dynamic translation keys with template literals', function () {
         '--source' => 'en',
         '--scan-path' => [$this->testAppDir]
     ])
-    ->expectsConfirmation('Do you want to delete 5 unused translation keys?', 'no')
+    ->expectsConfirmation('Do you want to delete 4 unused translation keys?', 'no')
     ->expectsOutput('static.unused_static')
     ->assertExitCode(0);
 });

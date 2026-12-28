@@ -68,6 +68,19 @@ trait WiresTranslatorOutput
         return $translator;
     }
 
+    /**
+     * Tell which strings of the request were not saved, and why.
+     *
+     * @param  callable(string): bool  $hasTranslation  whether the target file has a translation for the key
+     */
+    protected function reportFailures(Translator $translator, callable $hasTranslation, string $filePrefix = ''): void
+    {
+        foreach ($translator->getFailures() as $key => $reason) {
+            $oldTranslation = $hasTranslation($key) ? '. Its old translation stays.' : '';
+            $this->line("{$this->colors['red']}  ✗ {$this->colors['reset']}{$filePrefix}{$key} was not saved: {$reason}{$oldTranslation}");
+        }
+    }
+
     protected function announceConsensusMode(): void
     {
         if (! TranslatorFactory::usesConsensus()) {

@@ -97,6 +97,43 @@ test('judge chooses a different candidate for one key', function () {
         ->and($usage['output_tokens'])->toBe(48);
 });
 
+test('a string needs only one translator whose answer passes the check', function (array $judgeResponses) {
+    Log::spy();
+    fakeConsensusAgents([
+        consensusTextResponse(['greeting' => '안녕하세요', 'farewell' => '']),
+        consensusTextResponse(['greeting' => '안녕', 'farewell' => '안녕히 가세요']),
+    ], $judgeResponses);
+    $translator = makeConsensusTranslator([
+        consensusTranslatorConfig('translator-a'),
+        consensusTranslatorConfig('translator-b'),
+    ]);
+
+    expect(collect($translator->translate())->pluck('translated', 'key')->all())
+        ->toBe(['greeting' => '안녕하세요', 'farewell' => '안녕히 가세요'])
+        ->and($translator->getFailures())->toBe([]);
+})->with([
+    'judge answers' => fn () => [aiStructuredResponse(['greeting' => 'A', 'farewell' => 'B'])],
+    'judge fails' => fn () => [],
+]);
+
+test('a string without a usable answer from any translator is reported', function (array $firstAnswer) {
+    Log::spy();
+    fakeConsensusAgents([
+        consensusTextResponse($firstAnswer),
+        consensusTextResponse(['greeting' => '안녕', 'farewell' => '']),
+    ], [aiStructuredResponse(['greeting' => 'B'])]);
+    $translator = makeConsensusTranslator([
+        consensusTranslatorConfig('translator-a'),
+        consensusTranslatorConfig('translator-b'),
+    ]);
+
+    expect(collect($translator->translate())->pluck('translated', 'key')->all())->toBe(['greeting' => '안녕'])
+        ->and($translator->getFailures())->toBe(['farewell' => 'empty: the answer has no translation']);
+})->with([
+    'both translators answer' => [['greeting' => '안녕하세요', 'farewell' => '']],
+    'one translator has nothing usable' => [['greeting' => '', 'farewell' => '']],
+]);
+
 test('invalid judge label falls back to first candidate', function () {
     fakeConsensusAgents([
         consensusTextResponse(['greeting' => '안녕하세요', 'farewell' => '잘 가']),
@@ -148,6 +185,24 @@ test('throws when every consensus translator fails', function () {
         TranslationFailedException::class,
         'All 2 consensus translators failed',
     );
+});
+
+test('the reasons are known when every consensus translator fails', function () {
+    Log::spy();
+    fakeConsensusAgents([
+        consensusTextResponse(['greeting' => '', 'farewell' => '']),
+        fn () => throw new RuntimeException('HTTP request returned status code 401'),
+    ], []);
+    $translator = makeConsensusTranslator([
+        consensusTranslatorConfig('translator-a'),
+        consensusTranslatorConfig('translator-b'),
+    ]);
+
+    expect(fn () => $translator->translate())->toThrow(TranslationFailedException::class, 'status code 401')
+        ->and($translator->getFailures())->toBe([
+            'greeting' => 'empty: the answer has no translation',
+            'farewell' => 'empty: the answer has no translation',
+        ]);
 });
 
 test('judge failure falls back to first translator for every key', function () {

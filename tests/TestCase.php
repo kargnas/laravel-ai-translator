@@ -88,6 +88,26 @@ namespace {
         return Ai::fakeAgent(aiProviderAgentClass(), $responses);
     }
 
+    /**
+     * Answers every request with the source text behind the target language, e.g. "[Korean] Hello".
+     *
+     * @param  array<string, string>  $otherAnswers  by key, e.g. ['messages.hello' => 'Hallo']
+     */
+    function fakeAiTranslations(array $otherAnswers = []): FakeTextGateway
+    {
+        return Ai::fakeAgent(aiProviderAgentClass(), function (string $prompt) use ($otherAnswers): string {
+            preg_match('#<target_language>(.+?)</target_language>#', $prompt, $language);
+            preg_match_all('/^  - `(.+?)`: """(.*?)"""/ms', $prompt, $strings, PREG_SET_ORDER);
+            $items = '';
+            foreach ($strings as [, $key, $text]) {
+                $translation = $otherAnswers[$key] ?? "[{$language[1]}] {$text}";
+                $items .= "<item><key>{$key}</key><trx><![CDATA[{$translation}]]></trx></item>";
+            }
+
+            return "<translations>{$items}</translations>";
+        });
+    }
+
     /** @param  array<int, TextResponse|StructuredTextResponse|string|array>  $translatorResponses */
     /** @param  array<int, TextResponse|StructuredTextResponse|string|array>  $judgeResponses */
     function fakeConsensusAgents(array $translatorResponses, array $judgeResponses): FakeTextGateway

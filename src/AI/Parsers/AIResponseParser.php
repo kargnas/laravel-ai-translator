@@ -69,7 +69,7 @@ class AIResponseParser
                     preg_match('/<trx><!\[CDATA\[(.*?)\]\]><\/trx>/s', $fullItem, $trxMatch)
                 ) {
                     $key = $this->cleanContent($keyMatch[1]);
-                    $translatedText = $this->cleanContent($trxMatch[1]);
+                    $translatedText = trim($trxMatch[1]);
 
                     // Check if key is already processed
                     if (in_array($key, $this->processedKeys)) {
@@ -248,7 +248,7 @@ class AIResponseParser
     private function extractCdataFromResponse(string $response): bool
     {
         // Process multiple items: extract key and translation from <item> tags
-        $itemPattern = '/<item>\s*<key>(.*?)<\/key>\s*<trx><!\[CDATA\[(.*?)\]\]><\/trx>\s*<\/item>/s';
+        $itemPattern = '/<item>\s*<key>(.*?)<\/key>\s*<trx><!\[CDATA\[(.*?)\]\]><\/trx>.*?<\/item>/s';
         if (preg_match_all($itemPattern, $response, $matches, PREG_SET_ORDER)) {
             foreach ($matches as $i => $match) {
                 if (isset($match[1]) && isset($match[2]) && ! empty($match[1]) && ! empty($match[2])) {

@@ -14,6 +14,7 @@ class TranslateStringsParallel extends TranslateStrings
         {--m|max-context= : Maximum number of context items to include (e.g. --max-context=1000)}
         {--max-processes= : Maximum number of processes to run in parallel (e.g. --max-processes=10)}
         {--force-big-files : Force translation of files with more than 500 strings}
+        {--force-retranslate : Bypass source change detection}
         {--show-prompt : Show the whole AI prompts during translation}
         {--non-interactive : Run in non-interactive mode, using default or provided values}';
 
@@ -21,17 +22,17 @@ class TranslateStringsParallel extends TranslateStrings
 
     public function translate(int $maxContextItems = 100): void
     {
-        $specifiedLocales = $this->option('locale');
+        $specifiedLocales = $this->requestedLocales();
         $nonInteractive = $this->option('non-interactive');
         $availableLocales = $this->getExistingLocales();
 
-        if (! $nonInteractive && empty($specifiedLocales)) {
+        if (! $nonInteractive && ! $this->option('locale')) {
             $locales = $availableLocales;
             $this->info($this->colors['green'].'✓ Selected locales: '.
                 $this->colors['reset'].$this->colors['bold'].implode(', ', $locales).
                 $this->colors['reset']);
         } else {
-            $locales = ! empty($specifiedLocales)
+            $locales = $this->option('locale')
                 ? $this->validateAndFilterLocales($specifiedLocales, $availableLocales)
                 : $availableLocales;
         }
@@ -112,6 +113,9 @@ class TranslateStringsParallel extends TranslateStrings
         }
         if ($this->option('force-big-files')) {
             $cmd[] = '--force-big-files';
+        }
+        if ($this->option('force-retranslate')) {
+            $cmd[] = '--force-retranslate';
         }
         if ($this->option('show-prompt')) {
             $cmd[] = '--show-prompt';

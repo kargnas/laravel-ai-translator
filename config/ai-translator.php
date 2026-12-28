@@ -7,7 +7,8 @@ return [
     // Source language for translations. Default is 'en' for English.
     'source_locale' => 'en',
 
-    // Disk for source checksum state.
+    // Disk for source checksum state. CI notices changed source text only when this disk is part of your repository.
+    // See "Translate changed source text again" in the README.
     'state' => [
         'disk' => 'local',
     ],

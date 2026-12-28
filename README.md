@@ -19,8 +19,8 @@ Coding agents such as Claude Code and Codex now write many of the UI strings in 
 
 Laravel AI Translator runs as a step in your pipeline. It finds keys that exist in your source language but are missing in a target language, translates only those keys with an AI model, and writes them back to your `lang` files.
 
-- `--non-interactive` turns off every prompt, and a failed translation exits with `1`, so a broken step stops the job.
-- It sends only the keys that need work: missing ones, plus ones whose source text changed when earlier runs left a record. When nothing needs work, it makes no API calls and changes no files.
+- `--non-interactive` turns off every prompt. If even one string could not be saved, the command exits with `1`, so the job shows up as failed.
+- It sends only the keys that need work: missing ones, plus ones whose source text changed, if CI can see [the record of earlier runs](#translate-changed-source-text-again). When nothing needs work, it makes no API calls and changes no files.
 - The job log shows token usage and cost for each locale.
 - It works with PHP files (`lang/en/*.php`) and JSON files (`lang/en.json`).
 
@@ -70,6 +70,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.ref }}
 
       - uses: shivammathur/setup-php@v2
         with:
@@ -77,15 +79,21 @@ jobs:
 
       - run: composer install --no-interaction --prefer-dist --no-progress
 
-      - name: Fill missing translations
+      - name: Translate PHP files
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           CACHE_STORE: array
-        run: |
-          php artisan ai-translator:translate --non-interactive
-          php artisan ai-translator:translate-json --non-interactive
+        run: php artisan ai-translator:translate --non-interactive
+
+      - name: Translate JSON files
+        if: ${{ !cancelled() }}
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          CACHE_STORE: array
+        run: php artisan ai-translator:translate-json --non-interactive
 
       - name: Commit translations
+        if: ${{ !cancelled() }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -100,8 +108,10 @@ What the workflow relies on:
 
 - `--non-interactive` skips every prompt. Without it (or Laravel's `-n`), the command waits for answers, and the job can hang until it times out.
 - `CACHE_STORE: array` lets the cost report run without a database. The default Laravel cache store needs one, and a fresh checkout usually has none. Translation works either way.
+- `if: ${{ !cancelled() }}` runs a step even after an earlier one failed. A command that could not save one string exits with `1`, but the translations it did save are committed, and the job still shows up as failed.
+- `ref: ${{ github.ref }}` checks out the newest commit of the branch, so **Re-run jobs** asks only for the strings that are still missing. Without it, a rerun starts from the old commit, translates everything again, and conflicts with the translations that were already committed.
 - The commit step does nothing when no file changed. `git pull --rebase` picks up commits pushed while the job ran.
-- If you use only PHP files or only JSON files, you can drop the other command.
+- If you use only PHP files or only JSON files, you can drop the other step.
 
 Good to know:
 
@@ -121,7 +131,7 @@ php artisan ai-translator:translate-json --non-interactive
 
 - `OPENROUTER_API_KEY` must be set in the environment or `.env` where these commands run.
 - Keep the package in `require`. After `composer install --no-dev`, a `require-dev` install has no `ai-translator` commands, and the step fails.
-- A failed request exits with `1`. If a missing translation shouldn't block a release, append `|| true` to the commands.
+- If even one string could not be saved, the command exits with `1`. If a missing translation shouldn't block a release, append `|| true` to the commands.
 - Strings translated here are not committed. Read the next section before you rely on this.
 
 Where the commands go on common platforms (not tested on these platforms):
@@ -143,18 +153,50 @@ Translating only during the deploy works as a safety net, but it has costs:
 - Releases built from a fresh checkout (zero-downtime deploys, container images) translate the same missing keys again on every deploy, and you pay each time.
 - In-place deploys keep the generated files, but they leave local changes on the server. When a later commit changes the same file, `git pull` refuses to merge and the deploy fails.
 
+## Translate changed source text again
+
+CI starts from a fresh checkout, so it sees that a key is missing, but not that the English text of a translated key changed. It sees both when the record of earlier runs is part of the repository:
+
+1. Add a disk to `config/filesystems.php`:
+
+   ```php
+   'disks' => [
+       'translation-state' => [
+           'driver' => 'local',
+           'root' => lang_path('_state'),
+       ],
+       // ...
+   ],
+   ```
+
+2. [Publish the config](#configuration) and use that disk in `config/ai-translator.php`:
+
+   ```php
+   'state' => [
+       'disk' => 'translation-state',
+   ],
+   ```
+
+3. Push both files, then start the workflow once by hand (**Actions → Translations → Run workflow**). It records the current source text in `lang/_state` and commits it. Later runs compare with that record.
+
+Know this before you turn it on:
+
+- The new translation replaces the old one, including one that you or an agent updated in the same change. Change only the English text and leave the other locales to CI.
+- `lang/_state` holds one file per locale and shows up in diffs. If people also run the commands on their own branches, expect merge conflicts there.
+- The folder name has to start with `_`. Another name would be taken for a language.
+
 ## How it behaves in a pipeline
 
 - **Prompts:** `--non-interactive` or `-n` skips every prompt, including the large-file confirmation, and uses `source_locale` from the config. Without either flag, the command asks questions, and a job without a terminal can wait until it times out.
-- **Exit code:** `1` when a request fails (network error, invalid key, a model your OpenRouter account blocks), when a locale passed with `--locale` doesn't exist, or when the source JSON file is missing. Otherwise `0`, including runs with nothing to translate and projects without JSON files.
-- **What gets translated:** keys that exist in the source locale but not in the target file. On a fresh checkout, existing translations, including the ones your agent wrote, are left alone.
+- **Exit code:** `1` when even one string could not be saved, when a locale passed with `--locale` doesn't exist, or when the source JSON file is missing. Otherwise `0`, including runs with nothing to translate and projects without JSON files.
+- **Strings that are not saved:** the request failed (network error, invalid key, a model your OpenRouter account blocks), or the answer was empty or lost a variable or an HTML tag. The log shows each key and the reason. An old translation stays, the other strings are saved, and the next run tries the failed ones again.
+- **What gets translated:** keys that exist in the source locale but not in the target file. Existing translations, including the ones your agent wrote, are left alone until their source text changes.
 - **Repeated runs:** when nothing needs work, there are no API calls and no file changes.
-- **Changed source text:** each run records source checksums in `storage/app/private/ai-translator/state` (the `local` disk). A fresh CI checkout has no such record, so it does not notice that an English string changed. To refresh a translation there, delete the key from the target files, or update every locale in the same change. The next run fills deleted keys.
-- **Where the record survives** (your machine, in-place deploys, deploy tools that share `storage` between releases): keys whose source text changed are sent again, and the returned text replaces the existing translation, including edits made by hand or by an agent. The old translation goes along as context, so the model may return it unchanged.
-- **File format:** a target file that receives new strings is rewritten. PHP files get a generated-file header with a timestamp, JSON files get a `_comment` key, and nested PHP arrays are written as dot keys while `dot_notation` is on (the default). Expect that diff on the first run.
+- **Changed source text:** each run records checksums of the source text in `storage/app/private/ai-translator/state` (the `local` disk). Where that record survives (your machine, in-place deploys, deploy tools that share `storage` between releases), a string whose source text changed is translated again, and the new translation replaces the old one, including edits made by hand or by an agent. A fresh CI checkout has no such record and does not notice the change, unless you [commit the record](#translate-changed-source-text-again). You can also delete the key from the target files, and the next run fills it.
+- **File format:** a target file that receives new strings is rewritten. PHP files get a generated-file header with a timestamp, and JSON files get a `_comment` key. Expect that diff on the first run. Nested PHP arrays stay nested. A config that you published before 1.8 still has `dot_notation => true`, which writes dot keys, and files that already have dot keys keep them (see [Configuration](#configuration)).
 - **Cost:** each locale prints its token usage and `Total Cost`. In our tests, filling one to four short strings per locale cost between $0.002 and $0.007 with `google/gemini-3.7-flash`. The price depends on the model. Prices come from the OpenRouter catalog and are cached with your Laravel cache store.
 - **Secrets:** the only secret is the API key, read from `OPENROUTER_API_KEY` or the variable your provider config names.
-- **Retries and timeouts:** each request is tried once by default. For CI, set `'retries' => 3` under `ai` in the config. Retries start immediately, without backoff. A request times out after 120 seconds.
+- **Retries and timeouts:** each request is tried once by default. For CI, set `'retries' => 3` under `ai` in the config. A retry asks only for the strings that failed. Retries start immediately, without backoff. A request times out after 120 seconds.
 - **Locales in parallel:** `translate-parallel` runs one process per locale, five at a time (`--max-processes`). It exits with `1` if any locale fails.
 - **Large files:** a file with more than 500 strings to translate asks for confirmation, and `--non-interactive` answers yes. The first run on a large project can be expensive, so run it once on its own and check the cost before you automate it.
 
@@ -168,6 +210,12 @@ Tell your agent what the pipeline does so the two don't work against each other.
 - When you change the English text of an existing key, update that key in every locale or delete it there so CI translates it again.
 ```
 
+If you [commit the record](#translate-changed-source-text-again), CI translates a changed text again by itself. Use this line instead:
+
+```markdown
+- When you change the English text of an existing key, change it only in `lang/en`. CI replaces its translation in every locale.
+```
+
 ## How it translates
 
 ![Laravel AI Translator Example](docs/example.webp)
@@ -177,7 +225,7 @@ It uses current frontier models such as Claude Opus 5, GPT-5.6 Sol, and Gemini 3
 - Automatically detects all language folders in your `lang` directory
 - Translates PHP language files from a source language (default: English) to all other languages
 - Supports multiple AI providers for intelligent, context-aware translations
-- Preserves variables, HTML tags, and pluralization codes. Nested arrays are written as dot keys unless you set `dot_notation` to `false`
+- Preserves variables, HTML tags, pluralization codes, and the nesting of your PHP files
 - Maintains consistent tone and style across translations
 - Supports custom translation rules for enhanced quality and project-specific requirements
 - Efficiently processes large language files, saving time and effort
@@ -556,6 +604,8 @@ This will create a `config/ai-translator.php` file where you can modify the foll
 - `additional_rules`: Add custom rules to the translation prompt. This is useful for customizing the style of the messages or creating entirely new language styles.
 
 - `disable_plural`: Disable pluralization. Use ":count apples" instead of ":count apple|:count apples"
+
+- `state.disk`: The [filesystem disk](https://laravel.com/docs/filesystem) for the record of source text that tells a later run which strings changed. The default `local` disk is not part of the repository. To use the record in CI, see [Translate changed source text again](#translate-changed-source-text-again).
 
 - `dot_notation`: The structure of translated files.
   - `null` (default): Keep the structure. New strings are nested the way the source file nests them. A file that already uses dot notation keys keeps them.

@@ -195,6 +195,24 @@ test('--non-interactive does not ask before translating a large JSON file', func
     expect(json_decode(file_get_contents($this->langPath.'/ko.json'), true))->toHaveKey('k501');
 });
 
+test('a fresh checkout with the committed record translates only the changed source text', function () {
+    config()->set('filesystems.disks.translation-state', ['driver' => 'local', 'root' => $this->langPath.'/_state']);
+    config()->set('ai-translator.state.disk', 'translation-state');
+    File::put($this->langPath.'/en/messages.php', "<?php\n\nreturn ['hello' => 'Hello', 'bye' => 'Bye'];\n");
+    File::put($this->langPath.'/ko/messages.php', "<?php\n\nreturn ['hello' => '안녕', 'bye' => '잘 가'];\n");
+    $translate = fn (): int => Artisan::call('ai-translator:translate', ['--locale' => ['ko'], '--non-interactive' => true]);
+    fakeAiTranslations();
+    $translate();
+
+    Storage::fake('local');
+    File::put($this->langPath.'/en/messages.php', "<?php\n\nreturn ['hello' => 'Welcome back', 'bye' => 'Bye'];\n");
+    $translate();
+    $translate();
+
+    Ai::assertAgentWasPromptedTimes(aiProviderAgentClass(), 1);
+    expect(include $this->langPath.'/ko/messages.php')->toBe(['hello' => '[Korean] Welcome back', 'bye' => '잘 가']);
+});
+
 test('the model does not see the old translation of a changed source text', function () {
     File::put($this->langPath.'/en/messages.php', "<?php\n\nreturn ['hello' => 'Hello', 'bye' => 'Bye'];\n");
     File::put($this->langPath.'/ko/messages.php', "<?php\n\nreturn ['hello' => '옛 인사', 'bye' => '잘 가'];\n");

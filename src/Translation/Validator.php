@@ -24,10 +24,7 @@ class Validator
      */
     private function validateHtml(string $original, string $translated): array
     {
-        $originalTags = $this->extractTokens($original, '/<\/?([a-zA-Z][a-zA-Z0-9]*)\b/');
-        $translatedTags = $this->extractTokens($translated, '/<\/?([a-zA-Z][a-zA-Z0-9]*)\b/');
-
-        return $this->compareTokenCounts('html', $originalTags, $translatedTags);
+        return $this->compareTokenCounts('html', '/<\/?([a-zA-Z][a-zA-Z0-9]*)\b/', $original, $translated);
     }
 
     /**
@@ -35,17 +32,40 @@ class Validator
      */
     private function validateLaravelVariables(string $original, string $translated): array
     {
-        $originalVariables = array_unique($this->extractTokens($original, '/:\w+/'));
-        $translatedVariables = $this->extractTokens($translated, '/:\w+/');
-        $issues = [];
+        [$sourceForms, $translatedForms] = $this->pluralForms($original, $translated);
+        // The last form is the general one. A language with fewer forms leaves out the others.
+        $missing = count($translatedForms) < count($sourceForms) ? [] : $this->missingVariables($original, $translated);
+        $missing = array_unique([...$missing, ...$this->missingVariables(end($sourceForms), end($translatedForms))]);
 
-        foreach ($originalVariables as $variable) {
-            if (! in_array($variable, $translatedVariables, true)) {
-                $issues[] = "laravel_variables: missing {$variable}";
+        return array_map(fn (string $variable): string => "laravel_variables: missing {$variable}", array_values($missing));
+    }
+
+    /**
+     * Laravel replaces :name, :Name, and :NAME, also at the start of a longer word such as ":names".
+     * It replaces longer names first, so ":item_name" does not count as ":item".
+     *
+     * @return array<int, string>
+     */
+    private function missingVariables(string $original, string $translated): array
+    {
+        // ":30" in "10:30" and ":MM" in "HH:MM" are not variables.
+        $original = preg_replace('/(?<=[\w\x80-\xFF]):(?:\d\w*|(?:MM|mm|SS|ss)\b)/', '', $original);
+        $variables = [];
+        foreach ($this->extractTokens($original, '/:\w+/') as $variable) {
+            $name = substr($variable, 1);
+            $variables[$name === strtoupper($name) ? strtolower($name) : lcfirst($name)] = $variable;
+        }
+        uksort($variables, fn (string $a, string $b): int => strlen($b) <=> strlen($a));
+
+        $missing = [];
+        foreach ($variables as $name => $variable) {
+            $translated = str_replace([":{$name}", ':'.ucfirst($name), ':'.strtoupper($name)], "\0", $translated, $count);
+            if ($count === 0) {
+                $missing[] = $variable;
             }
         }
 
-        return $issues;
+        return $missing;
     }
 
     /**
@@ -71,10 +91,11 @@ class Validator
      */
     private function validatePrintf(string $original, string $translated): array
     {
-        $originalPlaceholders = $this->extractTokens($original, '/%[sdifFeEgGxXobBcpn]/');
-        $translatedPlaceholders = $this->extractTokens($translated, '/%[sdifFeEgGxXobBcpn]/');
+        // "%2$s" is "%s" in another order.
+        $original = preg_replace('/%\d+\$/', '%', $original);
+        $translated = preg_replace('/%\d+\$/', '%', $translated);
 
-        return $this->compareTokenCounts('printf', $originalPlaceholders, $translatedPlaceholders, 'missing', 'extra');
+        return $this->compareTokenCounts('printf', '/%[sdifFeEgGxXobBcpn]/', $original, $translated, 'missing', 'extra');
     }
 
     /**
@@ -82,22 +103,35 @@ class Validator
      */
     private function validateLength(string $original, string $translated): array
     {
-        $originalLength = mb_strlen($original);
-        $translatedLength = mb_strlen($translated);
+        // A Chinese character is as wide as two Latin letters.
+        [$originalLength, $translatedLength] = array_map(
+            fn (array $forms): int => max(array_map(mb_strwidth(...), $forms)),
+            $this->pluralForms($original, $translated)
+        );
 
-        if ($originalLength < 20) {
-            return [];
-        }
-
-        if ($translatedLength < $originalLength * 0.2) {
+        // "FAQ" is a good translation of "Frequently Asked Questions".
+        if ($originalLength >= 50 && $translatedLength < $originalLength * 0.2) {
             return ["length: translated length {$translatedLength} is below 20% of original length {$originalLength}"];
         }
 
-        if ($translatedLength > $originalLength * 4) {
+        if ($originalLength >= 20 && $translatedLength > $originalLength * 4) {
             return ["length: translated length {$translatedLength} is above 400% of original length {$originalLength}"];
         }
 
         return [];
+    }
+
+    /**
+     * "One item|:count items" has two plural forms. "Terms | Privacy" is one text.
+     *
+     * @return array{array<int, string>, array<int, string>} the forms of the source and of the translation
+     */
+    private function pluralForms(string $original, string $translated): array
+    {
+        $isOneText = ! str_contains($original, '|')
+            || (str_contains($original, ' | ') && ! preg_match('/^\s*[{\[]/', $original));
+
+        return $isOneText ? [[$original], [$translated]] : [explode('|', $original), explode('|', $translated)];
     }
 
     /**
@@ -113,40 +147,38 @@ class Validator
     }
 
     /**
-     * @param  array<int, string>  $expected
-     * @param  array<int, string>  $actual
+     * The last plural form is the general one and needs the tokens of the last source form.
+     * Another form may leave a token out, such as the "%d" of "One item", as long as one form has it.
+     *
      * @return array<int, string>
      */
     private function compareTokenCounts(
         string $check,
-        array $expected,
-        array $actual,
+        string $pattern,
+        string $original,
+        string $translated,
         string $missingLabel = 'expected',
         string $extraLabel = 'unexpected'
     ): array {
-        $expectedCounts = array_count_values($expected);
-        $actualCounts = array_count_values($actual);
+        [$sourceForms, $translatedForms] = array_map(
+            fn (array $forms): array => array_map(
+                fn (string $form): array => array_count_values($this->extractTokens($form, $pattern)),
+                $forms
+            ),
+            $this->pluralForms($original, $translated)
+        );
         $issues = [];
 
-        ksort($expectedCounts);
-        ksort($actualCounts);
+        foreach (array_keys(array_merge(...$sourceForms, ...$translatedForms)) as $token) {
+            $expected = array_map(fn (array $counts): int => $counts[$token] ?? 0, $sourceForms);
+            $actual = array_map(fn (array $counts): int => $counts[$token] ?? 0, $translatedForms);
+            $isInNoForm = max($actual) === 0 && max($expected) > 0 && count($actual) >= count($expected);
 
-        foreach ($expectedCounts as $token => $count) {
-            $actualCount = $actualCounts[$token] ?? 0;
-            if ($actualCount >= $count) {
-                continue;
+            if (end($actual) > end($expected) || max($actual) > max($expected)) {
+                $issues[] = "{$check}: {$extraLabel} {$token}";
+            } elseif (end($actual) < end($expected) || $isInNoForm || array_diff($actual, [0, ...$expected]) !== []) {
+                $issues[] = "{$check}: {$missingLabel} {$token}";
             }
-
-            $issues[] = "{$check}: {$missingLabel} {$token}";
-        }
-
-        foreach ($actualCounts as $token => $count) {
-            $expectedCount = $expectedCounts[$token] ?? 0;
-            if ($count <= $expectedCount) {
-                continue;
-            }
-
-            $issues[] = "{$check}: {$extraLabel} {$token}";
         }
 
         return $issues;

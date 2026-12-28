@@ -3,10 +3,13 @@
 namespace Tests\Feature\Console;
 
 use Illuminate\Contracts\Console\Kernel;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use Kargnas\LaravelAiTranslator\Console\TranslateStrings;
+use Laravel\Ai\Ai;
+use Laravel\Ai\Prompts\AgentPrompt;
 use Symfony\Component\Console\Input\ArrayInput;
 use Symfony\Component\Console\Output\BufferedOutput;
 
@@ -54,6 +57,19 @@ function runWithStdin(array $parameters, string $stdin): int
     $input->setStream($stream);
 
     return app(Kernel::class)->handle($input, new BufferedOutput);
+}
+
+/** The first request to the model, with the system prompt in front. */
+function firstModelInput(): string
+{
+    $input = '';
+    Ai::assertAgentWasPrompted(aiProviderAgentClass(), function (AgentPrompt $prompt) use (&$input): bool {
+        $input = $prompt->agent->instructions().$prompt->prompt;
+
+        return true;
+    });
+
+    return $input;
 }
 
 beforeEach(function () {
@@ -177,4 +193,29 @@ test('--non-interactive does not ask before translating a large JSON file', func
 
     expect($exitCode)->toBe(0);
     expect(json_decode(file_get_contents($this->langPath.'/ko.json'), true))->toHaveKey('k501');
+});
+
+test('the model does not see the old translation of a changed source text', function () {
+    File::put($this->langPath.'/en/messages.php', "<?php\n\nreturn ['hello' => 'Hello', 'bye' => 'Bye'];\n");
+    File::put($this->langPath.'/ko/messages.php', "<?php\n\nreturn ['hello' => '옛 인사', 'bye' => '잘 가'];\n");
+    $translate = fn (): int => Artisan::call('ai-translator:translate', ['--locale' => ['ko'], '--non-interactive' => true]);
+    fakeAiTranslations();
+    $translate();
+
+    File::put($this->langPath.'/en/messages.php', "<?php\n\nreturn ['hello' => 'Welcome back', 'bye' => 'Bye'];\n");
+    $translate();
+
+    expect(firstModelInput())
+        ->toContain('Welcome back')
+        ->toContain('ko="""잘 가"""')
+        ->not->toContain('옛 인사');
+});
+
+test('the model sees the reference language of a new string', function () {
+    File::put($this->langPath.'/ja/messages.php', "<?php\n\nreturn ['hello' => 'こんにちは'];\n");
+    fakeAiTranslations();
+
+    Artisan::call('ai-translator:translate', ['--locale' => ['ko'], '--reference' => 'ja', '--non-interactive' => true]);
+
+    expect(firstModelInput())->toContain('ja="""こんにちは"""');
 });

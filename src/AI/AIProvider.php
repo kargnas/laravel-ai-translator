@@ -232,8 +232,10 @@ class AIProvider implements Translator
 
                     // Check reference information
                     $referenceKey = $key;
+                    $isRequested = isset($this->strings["{$rootKey}.{$key}"]);
                     foreach ($this->references as $locale => $strings) {
-                        if (isset($strings[$referenceKey]) && ! empty($strings[$referenceKey])) {
+                        $isOldTranslation = $isRequested && $locale === $this->targetLanguage;
+                        if (! $isOldTranslation && isset($strings[$referenceKey]) && ! empty($strings[$referenceKey])) {
                             $text .= "\n    {$locale}=\"\"\"{$strings[$referenceKey]}\"\"\"";
                         }
                     }

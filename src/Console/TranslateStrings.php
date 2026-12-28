@@ -117,8 +117,12 @@ class TranslateStrings extends Command
         // Set source directory
         $this->sourceDirectory = config('ai-translator.source_directory');
 
-        // Check if running in non-interactive mode
-        $nonInteractive = $this->option('non-interactive');
+        // Laravel's -n/--no-interaction means the same as --non-interactive.
+        $nonInteractive = $this->option('non-interactive') || ! $this->input->isInteractive();
+        if ($nonInteractive) {
+            // Later prompts, such as the large-file confirmation, then take their defaults instead of waiting on stdin.
+            $this->input->setInteractive(false);
+        }
 
         // Select source language
         if ($nonInteractive || $this->option('source')) {

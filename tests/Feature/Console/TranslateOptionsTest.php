@@ -2,9 +2,12 @@
 
 namespace Tests\Feature\Console;
 
+use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
+use Symfony\Component\Console\Input\ArrayInput;
+use Symfony\Component\Console\Output\BufferedOutput;
 
 use function Pest\Laravel\artisan;
 
@@ -19,6 +22,18 @@ function parallelProcessArguments(string $basePath, array $options): array
     return collect(File::glob("{$basePath}/--locale=*.log"))
         ->mapWithKeys(fn (string $log): array => [basename($log, '.log') => json_decode(File::get($log), true)])
         ->all();
+}
+
+/** Runs a command the way a shell does, with "no" typed ahead for the first question. Pest's artisan() mocks every question. */
+function runWithNoTypedAhead(array $parameters): int
+{
+    $stdin = fopen('php://memory', 'r+');
+    fwrite($stdin, "no\n");
+    rewind($stdin);
+    $input = new ArrayInput($parameters);
+    $input->setStream($stdin);
+
+    return app(Kernel::class)->handle($input, new BufferedOutput);
 }
 
 beforeEach(function () {
@@ -72,3 +87,47 @@ test('translate-parallel starts one process per locale', function (array $locale
         ->toHaveKeys(['--locale=ko', '--locale=ja'])
         ->toHaveCount(2);
 })->with('two locales');
+
+describe('a file with more than 500 strings', function () {
+    beforeEach(function () {
+        $strings = collect(range(1, 501))->mapWithKeys(fn (int $i): array => ["k{$i}" => "Item {$i}"])->all();
+        File::put("{$this->langPath}/en/messages.php", '<?php return '.var_export($strings, true).';');
+        File::put("{$this->langPath}/en.json", json_encode($strings));
+    });
+
+    dataset('large file commands', [
+        ['ai-translator:translate', 'ko/messages.php'],
+        ['ai-translator:translate-json', 'ko.json'],
+    ]);
+
+    test('is translated without a question when --non-interactive is given', function (string $command, string $target) {
+        expect(runWithNoTypedAhead(['command' => $command, '--locale' => ['ko'], '--non-interactive' => true]))->toBe(0)
+            ->and(File::get("{$this->langPath}/{$target}"))->toContain('[Korean] Item 501');
+    })->with('large file commands');
+
+    test('still needs a confirmation in an interactive run', function (string $command, string $target) {
+        runWithNoTypedAhead([
+            'command' => $command,
+            '--locale' => ['ko'],
+            '--source' => 'en',
+            '--reference' => 'ja',
+            '--max-tokens-per-chunk' => 1500,
+            '--max-context' => 1000,
+        ]);
+
+        expect(File::exists("{$this->langPath}/{$target}"))->toBeFalse();
+    })->with('large file commands');
+});
+
+test('-n takes the source locale from the config like --non-interactive', function (string $command, string $target, string $flag) {
+    config()->set('ai-translator.source_locale', 'ja');
+    File::put("{$this->langPath}/ja/messages.php", "<?php\n\nreturn ['hello' => '保存'];\n");
+    File::put("{$this->langPath}/ja.json", '{"Save": "保存"}');
+
+    artisan($command, ['--locale' => ['ko'], $flag => true])->assertExitCode(0);
+
+    expect(File::get("{$this->langPath}/{$target}"))->toContain('[Korean] 保存');
+})->with([
+    ['ai-translator:translate', 'ko/messages.php'],
+    ['ai-translator:translate-json', 'ko.json'],
+])->with(['--non-interactive', '--no-interaction']);

@@ -2,6 +2,7 @@
 
 namespace Kargnas\LaravelAiTranslator\Console;
 
+use Composer\Autoload\ClassLoader;
 use Illuminate\Console\Command;
 use Illuminate\Support\Collection;
 use Kargnas\LaravelAiTranslator\Transformers\PHPLangTransformer;
@@ -11,7 +12,7 @@ class FindUnusedTranslations extends Command
 {
     protected $signature = 'ai-translator:find-unused
         {--source=en : Source language directory to analyze}
-        {--scan-path=* : Directories to scan for translation usage (default: app, resources/views)}
+        {--scan-path=* : Directories to scan for translation usage (default: app, bootstrap, config, database, resources, routes)}
         {--format=table : Output format (table, json, summary)}
         {--show-files : Show which files unused translations come from}
         {--f|force : Automatically delete without confirmation}';
@@ -37,29 +38,26 @@ class FindUnusedTranslations extends Command
         'bg_red' => "\033[41m",
     ];
 
-    protected array $translationPatterns = [
-        // Laravel translation functions
-        '/__\(\s*[\'"]([^\'"\)]+)[\'"][\s,\)]*.*?\)/i',
-        '/trans\(\s*[\'"]([^\'"\)]+)[\'"][\s,\)]*.*?\)/i',
-        '/Lang::get\(\s*[\'"]([^\'"\)]+)[\'"][\s,\)]*.*?\)/i',
-        '/@lang\(\s*[\'"]([^\'"\)]+)[\'"][\s,\)]*.*?\)/i',
-        // Vue i18n patterns
-        '/\$t\(\s*[\'"]([^\'"\)]+)[\'"][\s,\)]*.*?\)/i',
-        '/\$tc\(\s*[\'"]([^\'"\)]+)[\'"][\s,\)]*.*?\)/i',
-        // Blade directive patterns
-        '/@t\(\s*[\'"]([^\'"\)]+)[\'"][\s,\)]*.*?\)/i',
-        // Template literal patterns for dynamic keys
-        '/__\(\s*`([^`]+)`[\s,\)]*.*?\)/i',
-        '/trans\(\s*`([^`]+)`[\s,\)]*.*?\)/i',
-        '/\$t\(\s*`([^`]+)`[\s,\)]*.*?\)/i',
-        '/t\(\s*`([^`]+)`[\s,\)]*.*?\)/i',
-    ];
+    // The lookahead consumes nothing, so this also finds strings inside other strings.
+    // A string with 100 escaped characters is data. Reading on would exceed PCRE's limits.
+    private const QUOTED_STRING = <<<'REGEX'
+        ~(?<translation_call>(?:\b__|\btrans(?:\(\)->get)?|\btranslator['")]*->get|\bLang::get|@lang)\(\s*+)?
+        (?<!\\)(?=(?|
+            '(?<text>[^'\\]*+(?:\\.[^'\\]*+){0,99}+)' |
+            "(?<text>[^"\\]*+(?:\\.[^"\\]*+){0,99}+)" |
+            `(?<text>[^`\\]*+(?:\\.[^`\\]*+){0,99}+)`
+        )(?<concatenation>\s*+[.+])?)~xs
+        REGEX;
+
+    private const LARAVEL_LANGUAGE_FILES = ['auth', 'pagination', 'passwords', 'validation'];
 
     protected array $fileExtensions = [
         'php',
         'blade.php',
         'vue',
+        'svelte',
         'js',
+        'mjs',
         'ts',
         'jsx',
         'tsx',
@@ -98,8 +96,8 @@ class FindUnusedTranslations extends Command
 
         // Step 2: Scan files for translation usage
         $this->outputLine("🔍 Scanning for translation usage...");
-        $usageData = $this->scanForUsedKeys($scanPaths);
-        $staticCount = count($usageData['static']);
+        $usageData = $this->scanForUsedKeys($scanPaths, $translationKeys);
+        $staticCount = count($usageData['quoted'] + $usageData['called']);
         $dynamicCount = count($usageData['dynamic_prefixes']);
         $this->outputInfo("Found {$this->colors['green']}{$staticCount}{$this->colors['reset']} static translation keys");
         if ($dynamicCount > 0) {
@@ -111,7 +109,7 @@ class FindUnusedTranslations extends Command
         $unusedKeys = $this->findUnusedKeys($translationKeys, $usageData);
         
         // Step 4: Display results
-        $this->displayResults($unusedKeys, $translationKeys, $usageData['static'], $format);
+        $this->displayResults($unusedKeys, $translationKeys, $format);
 
         // Step 5: Ask about deletion if there are unused keys
         if (!empty($unusedKeys)) {
@@ -165,7 +163,7 @@ class FindUnusedTranslations extends Command
         $paths = $this->option('scan-path');
         
         if (empty($paths)) {
-            $paths = ['app', 'resources/views'];
+            $paths = ['app', 'bootstrap', 'config', 'database', 'resources', 'routes'];
         }
 
         return array_filter($paths, function ($path) {
@@ -236,46 +234,69 @@ class FindUnusedTranslations extends Command
         return $translationKeys;
     }
 
-    protected function scanForUsedKeys(array $scanPaths): array
+    protected function scanForUsedKeys(array $scanPaths, array $translationKeys): array
     {
-        $usedKeys = [];
-        $dynamicPrefixes = [];
-        
+        $keysAndGroups = $translationKeys + $this->getGroups(array_keys($translationKeys));
+        $usage = ['quoted' => [], 'called' => [], 'dynamic_prefixes' => []];
+
+        $scanFile = function (string $file, bool $isAppCode) use (&$usage, $keysAndGroups): void {
+            $found = $this->extractTranslationKeys($file);
+            if (!$isAppCode) {
+                // Config names in Laravel's packages, such as "mail.mailers", look like translation keys.
+                $isLaravelKey = fn ($text) => in_array(strstr($text, '.', true), self::LARAVEL_LANGUAGE_FILES, true);
+                $isSentence = fn ($text) => preg_match('/ |\.$/', $text) === 1;
+                $found['quoted'] = array_filter($found['quoted'], fn ($text) => $isLaravelKey($text) || $isSentence($text), ARRAY_FILTER_USE_KEY);
+                $found['dynamic_prefixes'] = array_filter($found['dynamic_prefixes'], $isLaravelKey, ARRAY_FILTER_USE_KEY);
+            }
+
+            $usage['quoted'] += array_intersect_key($found['quoted'], $keysAndGroups);
+            $usage['called'] += array_intersect_key($found['called'], $keysAndGroups);
+            $usage['dynamic_prefixes'] += array_filter(
+                $found['dynamic_prefixes'],
+                fn ($prefix) => isset($keysAndGroups[strstr($prefix, '.', true)]),
+                ARRAY_FILTER_USE_KEY
+            );
+        };
+
+        foreach ($this->getFilesToScan($this->getLaravelPackagesPath()) as $file) {
+            $scanFile($file, false);
+        }
+
         foreach ($scanPaths as $path) {
             $files = $this->getFilesToScan($path);
-            
-            $processFile = function ($file) use (&$usedKeys, &$dynamicPrefixes) {
-                $content = file_get_contents($file);
-                $extracted = $this->extractTranslationKeys($content, $file);
-                
-                foreach ($extracted['static'] as $key) {
-                    if (!isset($usedKeys[$key])) {
-                        $usedKeys[$key] = [];
-                    }
-                    $usedKeys[$key][] = $file;
-                }
-                
-                foreach ($extracted['dynamic_prefixes'] as $prefix) {
-                    if (!isset($dynamicPrefixes[$prefix])) {
-                        $dynamicPrefixes[$prefix] = [];
-                    }
-                    $dynamicPrefixes[$prefix][] = $file;
-                }
-            };
-            
+
             // Process files with or without progress bar based on environment
             if ($this->isTestEnvironment) {
                 foreach ($files as $file) {
-                    $processFile($file);
+                    $scanFile($file, true);
                 }
             } else {
-                $this->withProgressBar($files, $processFile);
+                $this->withProgressBar($files, fn (string $file) => $scanFile($file, true));
             }
         }
-        
+
         $this->outputNewLine();
-        
-        return ['static' => $usedKeys, 'dynamic_prefixes' => $dynamicPrefixes];
+
+        return $usage;
+    }
+
+    /** @return array<string, true> "messages" and "messages.status" for the key "messages.status.active" */
+    protected function getGroups(array $keys): array
+    {
+        $groups = [];
+        foreach ($keys as $key) {
+            while (($dot = strrpos((string) $key, '.')) !== false) {
+                $key = substr($key, 0, $dot);
+                $groups[$key] = true;
+            }
+        }
+
+        return $groups;
+    }
+
+    protected function getLaravelPackagesPath(): string
+    {
+        return dirname((new \ReflectionClass(ClassLoader::class))->getFileName(), 2).'/laravel';
     }
 
     protected function getFilesToScan(string $path): array
@@ -286,6 +307,7 @@ class FindUnusedTranslations extends Command
             return [$path];
         }
         
+        $languageDirectory = realpath(config('ai-translator.source_directory', 'lang'));
         $iterator = new \RecursiveIteratorIterator(
             new \RecursiveDirectoryIterator($path, \RecursiveDirectoryIterator::SKIP_DOTS)
         );
@@ -295,9 +317,8 @@ class FindUnusedTranslations extends Command
                 continue;
             }
             
-            // Skip files in backup directories
             $pathname = $file->getPathname();
-            if (str_contains($pathname, '/backup') || str_contains($pathname, '\\backup')) {
+            if ($languageDirectory && str_starts_with($file->getRealPath(), $languageDirectory.DIRECTORY_SEPARATOR)) {
                 continue;
             }
             
@@ -319,157 +340,86 @@ class FindUnusedTranslations extends Command
         return $files;
     }
 
-    protected function extractTranslationKeys(string $content, string $filePath): array
+    protected function extractTranslationKeys(string $file): array
     {
-        $staticKeys = [];
-        $dynamicPrefixes = [];
-        
-        // Remove commented lines based on file type to avoid false positives
-        $contentWithoutComments = $this->removeCommentedCode($content, $filePath);
-        
-        foreach ($this->translationPatterns as $pattern) {
-            if (preg_match_all($pattern, $contentWithoutComments, $matches)) {
-                foreach ($matches[1] as $key) {
-                    $key = trim($key);
-                    
-                    if (empty($key)) {
-                        continue;
-                    }
-                    
-                    // Check if it's a dynamic key with template literals
-                    if (preg_match('/\$\{[^}]+\}/', $key)) {
-                        // Extract the static prefix from dynamic keys
-                        // Examples:
-                        // "enums.hero.${heroId}" -> "enums.hero."
-                        // "errors.${type}.${code}" -> "errors."
-                        $parts = preg_split('/\.?\$\{/', $key, 2);
-                        if (!empty($parts[0])) {
-                            $prefix = rtrim($parts[0], '.');
-                            if ($prefix) {
-                                $dynamicPrefixes[] = $prefix;
-                            }
-                        }
-                    } elseif (str_contains($key, '$') || str_contains($key, '{')) {
-                        // Skip other types of variables (PHP variables, etc.)
-                        continue;
-                    } else {
-                        // Static key
-                        $staticKeys[] = $key;
-                    }
+        $found = ['quoted' => [], 'called' => [], 'dynamic_prefixes' => []];
+        $collect = function (array $match) use (&$found): string {
+            foreach ([$match['text'], stripcslashes($match['text'])] as $text) {
+                $found[$match['translation_call'] === null ? 'quoted' : 'called'][$text] = true;
+
+                $textBeforeVariable = substr($text, 0, strcspn($text, '${%'));
+                $isPrefix = $textBeforeVariable !== $text || $match['concatenation'] !== null || str_ends_with($text, '.');
+                if ($isPrefix && str_contains($textBeforeVariable, '.')) {
+                    $found['dynamic_prefixes'][$textBeforeVariable] = true;
                 }
             }
+
+            return '';
+        };
+
+        // Unlike preg_match_all, a callback does not hold every string of a large bundle in memory.
+        $code = $this->readWithoutComments($file);
+        if (preg_replace_callback(self::QUOTED_STRING, $collect, $code, flags: PREG_UNMATCHED_AS_NULL) === null) {
+            throw new \RuntimeException("Could not scan {$file}: ".preg_last_error_msg());
         }
-        
-        return [
-            'static' => array_unique($staticKeys),
-            'dynamic_prefixes' => array_unique($dynamicPrefixes)
-        ];
+
+        return $found;
     }
-    
-    protected function removeCommentedCode(string $content, string $filePath): string
+
+    protected function readWithoutComments(string $file): string
     {
-        $extension = pathinfo($filePath, PATHINFO_EXTENSION);
-        $filename = basename($filePath);
-        
-        // Determine file type and apply appropriate comment removal
-        if (str_ends_with($filename, '.blade.php')) {
-            // Blade files: PHP + Blade comments + HTML comments
-            $content = $this->removePhpComments($content);
-            $content = preg_replace('/\{\{--.*?--\}\}/s', '', $content); // Blade comments
-            $content = preg_replace('/<!--.*?-->/s', '', $content); // HTML comments
-        } elseif ($extension === 'php') {
-            // PHP files: PHP comments only
-            $content = $this->removePhpComments($content);
-        } elseif (in_array($extension, ['js', 'jsx', 'ts', 'tsx'])) {
-            // JavaScript/TypeScript files: JS comments + JSX comments
-            $content = $this->removeJsComments($content);
-            if (in_array($extension, ['jsx', 'tsx'])) {
-                // Also remove JSX comments in JSX/TSX files
-                $content = preg_replace('/\{\s*\/\*.*?\*\/\s*\}/s', '', $content); // {/* comment */}
-            }
-        } elseif ($extension === 'vue') {
-            // Vue files: JS comments + HTML comments
-            $content = $this->removeJsComments($content);
-            $content = preg_replace('/<!--.*?-->/s', '', $content); // HTML comments
-        } elseif ($extension === 'json') {
-            // JSON files: no comments allowed, return as-is
-            // JSON doesn't support comments
-            return $content;
+        $isBlade = str_ends_with($file, '.blade.php');
+        if (str_ends_with($file, '.php') && !$isBlade) {
+            return php_strip_whitespace($file);
         }
-        
-        return $content;
-    }
-    
-    protected function removePhpComments(string $content): string
-    {
-        // Remove single-line comments (// and #)
-        $content = preg_replace('/\/\/.*$/m', '', $content);
-        $content = preg_replace('/^\s*#.*$/m', '', $content);
-        
-        // Remove multi-line comments (/* ... */)
-        $content = preg_replace('/\/\*[^*]*\*+(?:[^\/*][^*]*\*+)*\//', '', $content);
-        
-        return $content;
-    }
-    
-    protected function removeJsComments(string $content): string
-    {
-        // Remove single-line comments (//)
-        $content = preg_replace('/\/\/.*$/m', '', $content);
-        
-        // Remove multi-line comments (/* ... */)
-        $content = preg_replace('/\/\*[^*]*\*+(?:[^\/*][^*]*\*+)*\//', '', $content);
-        
-        return $content;
+
+        $bladeComment = '/\{\{--.*?--\}\}/s';
+        $htmlComment = '/<!--(?!\[if|>).*?-->/s';
+        // Slashes after other text can be visible text, such as {{ $title }} // {{ $site }}.
+        $scriptComment = '~(?:^|\W;|\{)\h*\K(?://\N*|/\*.*?\*/)~ms';
+
+        $comments = match (true) {
+            $isBlade => [$bladeComment, $htmlComment, $scriptComment],
+            str_ends_with($file, '.vue'), str_ends_with($file, '.svelte') => [$htmlComment, $scriptComment],
+            default => [$scriptComment],
+        };
+        $content = file_get_contents($file);
+
+        return preg_replace($comments, '', $content) ?? $content;
     }
 
     protected function findUnusedKeys(array $translationKeys, array $usageData): array
     {
-        $usedKeys = $usageData['static'] ?? [];
-        $dynamicPrefixes = $usageData['dynamic_prefixes'] ?? [];
-        $unusedKeys = [];
-        
-        foreach ($translationKeys as $key => $data) {
-            // Check exact match first
-            if (isset($usedKeys[$key])) {
-                continue;
-            }
-            
-            // Check if this key matches any dynamic prefix pattern
-            $isUsedByDynamic = false;
-            foreach ($dynamicPrefixes as $prefix => $files) {
-                // Check if the translation key starts with a dynamic prefix
-                // e.g., "enums.hero.warrior" starts with "enums.hero"
-                if (str_starts_with($key, $prefix . '.')) {
-                    $isUsedByDynamic = true;
-                    break;
-                }
-            }
-            
-            if ($isUsedByDynamic) {
-                continue;
-            }
-            
-            // Check partial matches (for nested keys)
-            $isUsed = false;
-            foreach (array_keys($usedKeys) as $usedKey) {
-                // Only check if the full key is a prefix of the used key
-                // This prevents false positives like "user" matching "users"
-                if (str_starts_with($usedKey, $key . '.')) {
-                    $isUsed = true;
-                    break;
-                }
-            }
-            
-            if (!$isUsed) {
-                $unusedKeys[$key] = $data;
-            }
-        }
-        
-        return $unusedKeys;
+        $unusedKeys = array_filter($translationKeys, fn ($key) => !$this->isUsed((string) $key, $usageData), ARRAY_FILTER_USE_KEY);
+        $usedKeys = array_diff_key($translationKeys, $unusedKeys);
+
+        // Deleting the JSON key "billing" would also delete "billing.title" in the other locales.
+        return array_diff_key($unusedKeys, $this->getGroups(array_keys($usedKeys)));
     }
 
-    protected function displayResults(array $unusedKeys, array $translationKeys, array $usedKeys, string $format): void
+    protected function isUsed(string $key, array $usageData): bool
+    {
+        if (isset($usageData['quoted'][$key]) || isset($usageData['called'][$key])) {
+            return true;
+        }
+
+        foreach (array_keys($this->getGroups([$key])) as $group) {
+            $isWholeFile = !str_contains($group, '.');
+            if (isset($usageData[$isWholeFile ? 'called' : 'quoted'][$group])) {
+                return true;
+            }
+        }
+
+        foreach (array_keys($usageData['dynamic_prefixes']) as $prefix) {
+            if (str_starts_with($key, $prefix)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    protected function displayResults(array $unusedKeys, array $translationKeys, string $format): void
     {
         // In test environment, output the keys for test verification
         if ($this->isTestEnvironment) {
@@ -493,8 +443,8 @@ class FindUnusedTranslations extends Command
         $this->outputNewLine();
         
         $totalKeys = count($translationKeys);
-        $usedCount = count($usedKeys);
         $unusedCount = count($unusedKeys);
+        $usedCount = $totalKeys - $unusedCount;
         $usagePercentage = $totalKeys > 0 ? round(($usedCount / $totalKeys) * 100, 1) : 0;
         
         $this->line("📊 {$this->colors['bold']}Summary:{$this->colors['reset']}");

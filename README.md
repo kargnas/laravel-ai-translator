@@ -211,9 +211,10 @@ This command scans your source code to identify unused translation keys and opti
 
 #### Features
 
-- **Smart Code Scanning**: Analyzes PHP, JavaScript, Vue, and Blade files
+- **Smart Code Scanning**: Analyzes PHP, JavaScript, Vue, Svelte, and Blade files
 - **Comment Awareness**: Ignores translation keys in comments (file type specific)
-- **Dynamic Key Detection**: Recognizes template literal patterns like `${variable}`
+- **Dynamic Key Detection**: Recognizes keys built with a variable, such as `` `status.${value}` ``, `"status.{$value}"`, and `'status.'.$value`
+- **Laravel Keys**: Counts the keys that Laravel's own packages use, such as `validation.required`, as used
 - **Automatic Cleanup**: Optionally removes unused keys from all language files
 - **Backup Protection**: Creates automatic backups before deletion
 - **Source Language Support**: Removes keys from source language as well
@@ -221,7 +222,7 @@ This command scans your source code to identify unused translation keys and opti
 #### Options
 
 - `--source=LOCALE`: Source language to analyze (default: from config)
-- `--scan-path=PATH`: Directories to scan (default: app, resources/views)
+- `--scan-path=PATH`: Directories to scan (default: app, bootstrap, config, database, resources, routes)
 - `--format=FORMAT`: Output format (table, json, summary)
 - `--show-files`: Show which files contain unused translations
 - `-f|--force`: Automatically delete without confirmation
@@ -247,7 +248,7 @@ php artisan ai-translator:find-unused --format=json
 
 The command automatically:
 - Creates timestamped backups in `lang/backup-before-unused/` before deletion
-- Detects translation usage patterns in all major file types
+- Counts a key as used when the scanned code has the key or its parent group as a quoted string
 - Removes commented-out code to avoid false positives
 - Shows progress bars during deletion for better UX
 

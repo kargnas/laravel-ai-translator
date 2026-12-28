@@ -85,9 +85,11 @@ class TranslateStringsParallel extends TranslateStrings
             usleep(100000);
         }
 
-        if ($this->failedChunkCount > 0) {
+        if ($this->failedChunkCount > 0 || $this->setupFailed) {
             $this->line(PHP_EOL.$this->colors['red_bg'].$this->colors['white'].$this->colors['bold'].' Translation finished with failures '.$this->colors['reset']);
-            $this->line($this->colors['red'].'Failed locales: '.$this->colors['reset'].$this->failedChunkCount);
+            if ($this->failedChunkCount > 0) {
+                $this->line($this->colors['red'].'Failed locales: '.$this->colors['reset'].$this->failedChunkCount);
+            }
 
             return;
         }

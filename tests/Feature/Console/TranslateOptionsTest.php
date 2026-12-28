@@ -131,3 +131,13 @@ test('-n takes the source locale from the config like --non-interactive', functi
     ['ai-translator:translate', 'ko/messages.php'],
     ['ai-translator:translate-json', 'ko.json'],
 ])->with(['--non-interactive', '--no-interaction']);
+
+test('translate-parallel hands --force-retranslate to every locale process', function (array $flag, bool $handedOver) {
+    $processes = parallelProcessArguments($this->langPath, ['--locale' => ['ko', 'ja'], ...$flag]);
+
+    expect(array_map(fn (array $arguments): bool => in_array('--force-retranslate', $arguments, true), $processes))
+        ->toBe(['--locale=ja' => $handedOver, '--locale=ko' => $handedOver]);
+})->with([
+    'with the flag' => [['--force-retranslate' => true], true],
+    'without the flag' => [[], false],
+]);

@@ -7,11 +7,14 @@ use Kargnas\LaravelAiTranslator\AI\AIProvider;
 use Kargnas\LaravelAiTranslator\AI\Language\Language;
 use Kargnas\LaravelAiTranslator\AI\Printer\TokenUsagePrinter;
 use Kargnas\LaravelAiTranslator\AI\TranslationContextProvider;
+use Kargnas\LaravelAiTranslator\Console\Concerns\WiresTranslatorOutput;
 use Kargnas\LaravelAiTranslator\Enums\TranslationStatus;
 use Kargnas\LaravelAiTranslator\Models\LocalizedString;
 
 class TranslateFileCommand extends Command
 {
+    use WiresTranslatorOutput;
+
     protected $signature = 'ai-translator:translate-file
                            {file : Path to the PHP file to translate}
                            {--source-language= : Source language code (uses config default if not specified)}
@@ -95,6 +98,11 @@ class TranslateFileCommand extends Command
             $this->line($this->colors['blue_bg'].$this->colors['white'].$this->colors['bold'].' Translation Context '.$this->colors['reset']);
             $this->line(' - Context files: '.count($globalContext));
             $this->line(' - Total context items: '.collect($globalContext)->map(fn ($items) => count($items))->sum());
+
+            $outputFilePath = pathinfo($filePath, PATHINFO_DIRNAME).'/'.
+                pathinfo($filePath, PATHINFO_FILENAME).'-'.
+                $targetLanguage.'.php';
+            $oldTranslations = file_exists($outputFilePath) ? (array) include $outputFilePath : [];
 
             // AIProvider 생성
             $provider = new AIProvider(
@@ -241,12 +249,9 @@ class TranslateFileCommand extends Command
             foreach ($translatedItems as $item) {
                 $results[$item->key] = $item->translated;
             }
+            $results += array_intersect_key($oldTranslations, $provider->getFailures());
 
             // Create translation result file
-            $outputFilePath = pathinfo($filePath, PATHINFO_DIRNAME).'/'.
-                pathinfo($filePath, PATHINFO_FILENAME).'-'.
-                $targetLanguage.'.php';
-
             $fileContent = '<?php return '.var_export($results, true).';';
             file_put_contents($outputFilePath, $fileContent);
 
@@ -260,9 +265,13 @@ class TranslateFileCommand extends Command
             }
 
             return 1;
+        } finally {
+            if (isset($provider, $oldTranslations)) {
+                $this->reportFailures($provider, fn (string $key): bool => array_key_exists($key, $oldTranslations));
+            }
         }
 
-        return 0;
+        return $provider->getFailures() === [] ? 0 : 1;
     }
 
     /**

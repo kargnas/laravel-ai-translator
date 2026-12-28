@@ -2,12 +2,20 @@
 
 namespace Kargnas\LaravelAiTranslator\Contracts;
 
+use Kargnas\LaravelAiTranslator\Exceptions\TranslationFailedException;
 use Kargnas\LaravelAiTranslator\Models\LocalizedString;
 
 interface Translator
 {
-    /** @return array<int, LocalizedString> */
+    /**
+     * @return array<int, LocalizedString> the translations that passed every check
+     *
+     * @throws TranslationFailedException when there is none
+     */
     public function translate(): array;
+
+    /** @return array<string, string> why a requested string got no translation, by key */
+    public function getFailures(): array;
 
     public function setOnTranslated(?callable $callback): self;
 

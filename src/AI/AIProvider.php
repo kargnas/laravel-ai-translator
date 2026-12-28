@@ -10,7 +10,6 @@ use Kargnas\LaravelAiTranslator\Contracts\Translator;
 use Kargnas\LaravelAiTranslator\Enums\PromptType;
 use Kargnas\LaravelAiTranslator\Enums\TranslationStatus;
 use Kargnas\LaravelAiTranslator\Exceptions\TranslationFailedException;
-use Kargnas\LaravelAiTranslator\Exceptions\VerifyFailedException;
 use Kargnas\LaravelAiTranslator\Models\LocalizedString;
 use Kargnas\LaravelAiTranslator\Translation\Validator;
 use Laravel\Ai\Ai;
@@ -39,6 +38,9 @@ class AIProvider implements Translator
     public Language $sourceLanguageObj;
 
     public Language $targetLanguageObj;
+
+    /** @var array<string, string> reasons by key with the file prefix */
+    protected array $failures = [];
 
     // Variable to store the raw XML of the translation response
     public static string $lastRawResponse = '';
@@ -127,90 +129,73 @@ class AIProvider implements Translator
         return pathinfo($this->filename, PATHINFO_FILENAME);
     }
 
-    protected function verify(array $list): void
+    protected function withoutFilePrefix(string $key): string
     {
-        // Standard verification for production translations
-        $sourceKeys = collect($this->strings)->keys()->unique()->sort()->values();
-        $resultKeys = collect($list)->pluck('key')->unique()->sort()->values();
+        return substr($key, strlen($this->getFilePrefix()) + 1);
+    }
 
-        $missingKeys = $sourceKeys->diff($resultKeys);
-        $extraKeys = $resultKeys->diff($sourceKeys);
-        $hasValidTranslations = false;
-
-        // Check if there are any valid translations among the translated items
-        foreach ($list as $item) {
-            /** @var LocalizedString $item */
-            if (! empty($item->key) && isset($item->translated) && $sourceKeys->contains($item->key)) {
-                $hasValidTranslations = true;
-
-                // Output warning log if there is a comment
-                if (! empty($item->comment)) {
-                    Log::warning("Translation comment for key '{$item->key}': {$item->comment}");
-                }
-
-                break;
-            }
-        }
-
-        // Throw exception only if there are no valid translations
-        if (! $hasValidTranslations) {
-            throw new VerifyFailedException('No valid translations found in the response.');
-        }
-
-        // Warning for missing keys
-        if ($missingKeys->count() > 0) {
-            Log::warning("Some keys were not translated: {$missingKeys->implode(', ')}");
-        }
-
-        // Warning for extra keys
-        if ($extraKeys->count() > 0) {
-            Log::warning("Found unexpected translation keys: {$extraKeys->implode(', ')}");
-        }
-
+    /**
+     * Judge each requested string on its own, so its result does not depend on the other strings of the request.
+     *
+     * @param  array<int, LocalizedString>  $list
+     * @return array<int, LocalizedString> the translations that passed
+     */
+    protected function verify(array $list): array
+    {
+        // The parser trims keys and decodes their entities.
+        $parsedKey = fn (string $key): string => trim($this->decodeEntities($key));
+        $items = collect($list)->keyBy(fn (LocalizedString $item): string => $parsedKey($item->key));
         $validator = new Validator;
-        $translatedItemCount = 0;
-        $invalidItems = [];
+        $passed = [];
+        $this->failures = [];
 
-        foreach ($list as $item) {
-            /** @var LocalizedString $item */
-            if (empty($item->key) || ! isset($item->translated) || ! array_key_exists($item->key, $this->strings)) {
-                continue;
-            }
-
-            $source = $this->strings[$item->key];
-            $original = is_array($source) ? ($source['text'] ?? '') : $source;
-            $issues = $validator->validate((string) $original, $item->translated);
-            $translatedItemCount++;
+        foreach ($this->strings as $key => $source) {
+            $original = (string) (is_array($source) ? ($source['text'] ?? '') : $source);
+            $item = $items->pull($parsedKey($key)) ?? new LocalizedString;
+            $item->key = $this->withoutFilePrefix($key);
+            $item->translated = trim($original) === '' ? $original : $this->unescape($item->translated ?? '', $original);
+            $issues = $validator->validate($original, $item->translated);
 
             if ($issues === []) {
-                continue;
-            }
-
-            $issueSummary = implode('; ', $issues);
-            Log::warning("Translation validation issues for key '{$item->key}': {$issueSummary}");
-
-            if (empty($item->comment)) {
-                $item->comment = $issueSummary;
-            }
-
-            $invalidItems[] = "{$item->key} ({$issueSummary})";
-        }
-
-        if ($translatedItemCount > 0 && count($invalidItems) * 2 > $translatedItemCount) {
-            $sample = implode('; ', array_slice($invalidItems, 0, 3));
-            throw new VerifyFailedException(
-                'Post-translation validation failed for '.count($invalidItems)." of {$translatedItemCount} items: {$sample}"
-            );
-        }
-
-        // After verification is complete, restore original keys
-        $prefix = $this->getFilePrefix();
-        foreach ($list as $item) {
-            /** @var LocalizedString $item */
-            if (! empty($item->key)) {
-                $item->key = preg_replace("/^{$prefix}\./", '', $item->key);
+                $passed[] = $item;
+            } else {
+                $this->failures[$key] = implode('; ', $issues);
+                Log::warning("Translation validation issues for key '{$key}': {$this->failures[$key]}");
             }
         }
+
+        if ($items->isNotEmpty()) {
+            Log::warning("Found unexpected translation keys: {$items->keys()->implode(', ')}");
+        }
+
+        return $passed;
+    }
+
+    /**
+     * Some models escape their answer although it is inside CDATA. Undo that where the source is not escaped.
+     */
+    protected function unescape(string $translated, string $original): string
+    {
+        while ($this->escapeDepth($translated) > $this->escapeDepth($original)) {
+            $translated = $this->decodeEntities($translated);
+        }
+
+        return str_contains($original, '\\') ? $translated : str_replace(["\\'", '\\"'], ["'", '"'], $translated);
+    }
+
+    protected function decodeEntities(string $text): string
+    {
+        return html_entity_decode($text, ENT_QUOTES | ENT_XML1);
+    }
+
+    /**
+     * 0 for "Tom & Jerry", 1 for "Tom &amp; Jerry", 2 for "Tom &amp;amp; Jerry"
+     */
+    protected function escapeDepth(string $text): int
+    {
+        $decoded = $this->decodeEntities($text);
+
+        return $decoded === $text ? 0 : 1 + $this->escapeDepth($decoded);
     }
 
     protected function getSystemPrompt($replaces = [])
@@ -410,11 +395,19 @@ class AIProvider implements Translator
         return $this;
     }
 
-    /**
-     * Translate strings
-     */
+    /** {@inheritDoc} */
+    public function getFailures(): array
+    {
+        return collect($this->failures)
+            ->mapWithKeys(fn (string $reason, string $key): array => [$this->withoutFilePrefix($key) => $reason])
+            ->all();
+    }
+
+    /** {@inheritDoc} */
     public function translate(): array
     {
+        $requestedStrings = $this->strings;
+        $translatedObjects = [];
         $tried = 1;
         $lastFailure = 'unknown error';
         do {
@@ -423,21 +416,13 @@ class AIProvider implements Translator
                     Log::warning("[{$tried}/{$this->configRetries}] Retrying translation into {$this->targetLanguageObj->name} using {$this->configProvider} with {$this->configModel} model...");
                 }
 
-                $translatedObjects = $this->getTranslatedObjects();
-                $this->verify($translatedObjects);
+                array_push($translatedObjects, ...$this->verify($this->getTranslatedObjects()));
 
-                // Pass final token usage after translation is complete
-                if ($this->onTokenUsage) {
-                    // 토큰 사용량에 final 플래그 추가
-                    $tokenUsage = $this->getTokenUsage();
-                    $tokenUsage['final'] = true;
-                    ($this->onTokenUsage)($tokenUsage);
+                if ($this->failures !== []) {
+                    $lastFailure = $this->describeFailures();
+                    Log::error($lastFailure);
                 }
-
-                return $translatedObjects;
-            } catch (VerifyFailedException $e) {
-                $lastFailure = $e->getMessage();
-                Log::error($e->getMessage());
+                $this->strings = array_intersect_key($this->strings, $this->failures);
             } catch (\Exception $e) {
                 $lastFailure = $e->getMessage();
                 Log::critical('AIProvider: Error during translation', [
@@ -447,14 +432,34 @@ class AIProvider implements Translator
                     'trace' => $e->getTraceAsString(),
                 ]);
             }
-        } while (++$tried <= $this->configRetries);
+        } while ($this->strings !== [] && ++$tried <= $this->configRetries);
+        $this->strings = $requestedStrings;
 
         // Throw instead of returning an empty list: a silent empty result made commands
         // print a green summary with nothing saved while the real error (e.g. HTTP 404)
         // only reached the log file (issue #20).
-        throw new TranslationFailedException(
-            "Failed to translate {$this->filename} into {$this->targetLanguageObj->name} after {$this->configRetries} attempt(s): {$lastFailure}"
-        );
+        if ($translatedObjects === []) {
+            throw new TranslationFailedException(
+                "Failed to translate {$this->filename} into {$this->targetLanguageObj->name} after {$this->configRetries} attempt(s): {$lastFailure}"
+            );
+        }
+
+        // Pass final token usage after translation is complete
+        if ($this->onTokenUsage) {
+            // 토큰 사용량에 final 플래그 추가
+            $tokenUsage = $this->getTokenUsage();
+            $tokenUsage['final'] = true;
+            ($this->onTokenUsage)($tokenUsage);
+        }
+
+        return $translatedObjects;
+    }
+
+    protected function describeFailures(): string
+    {
+        $examples = collect($this->failures)->take(3)->map(fn (string $reason, string $key): string => "{$key} ({$reason})");
+
+        return 'Post-translation validation failed for '.count($this->failures).' of '.count($this->strings)." items: {$examples->implode('; ')}";
     }
 
     protected function getTranslatedObjects(): array
@@ -704,12 +709,12 @@ class AIProvider implements Translator
 
     protected function updateTokenUsage(Usage $usage): void
     {
-        $this->cacheCreationInputTokens = $usage->cacheWriteInputTokens;
-        $this->cacheReadInputTokens = $usage->cacheReadInputTokens;
+        $this->cacheCreationInputTokens += $usage->cacheWriteInputTokens;
+        $this->cacheReadInputTokens += $usage->cacheReadInputTokens;
         // OpenRouter includes cache reads in promptTokens but exposes cache writes separately,
         // so subtract reads to keep input_tokens as freshly billed input only.
-        $this->inputTokens = max(0, $usage->promptTokens - $this->cacheReadInputTokens);
-        $this->outputTokens = $usage->completionTokens;
+        $this->inputTokens += max(0, $usage->promptTokens - $usage->cacheReadInputTokens);
+        $this->outputTokens += $usage->completionTokens;
         $this->totalTokens = $this->inputTokens
             + $this->outputTokens
             + $this->cacheCreationInputTokens

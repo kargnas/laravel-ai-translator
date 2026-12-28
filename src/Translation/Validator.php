@@ -9,6 +9,10 @@ class Validator
      */
     public function validate(string $original, string $translated): array
     {
+        if (trim($translated) === '' && trim($original) !== '') {
+            return ['empty: the answer has no translation'];
+        }
+
         $issues = [];
         $issues = [...$issues, ...$this->validateHtml($original, $translated)];
         $issues = [...$issues, ...$this->validateLaravelVariables($original, $translated)];

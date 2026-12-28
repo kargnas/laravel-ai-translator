@@ -98,7 +98,7 @@ class XMLParser
             preg_match('/<trx><!\[CDATA\[(.*?)\]\]><\/trx>/s', $itemContent, $trxMatch)
         ) {
             $key = $this->cleanContent($keyMatch[1]);
-            $trx = $this->cleanContent($trxMatch[1]);
+            $trx = trim($trxMatch[1]);
 
             // Extract comment if exists
             $comment = null;

@@ -88,18 +88,23 @@ namespace {
         return Ai::fakeAgent(aiProviderAgentClass(), $responses);
     }
 
-    /** Answers every request with the source text behind the target language, e.g. "[Korean] Hello". */
-    function fakeAiTranslations(): FakeTextGateway
+    /**
+     * Answers every request with the source text behind the target language, e.g. "[Korean] Hello".
+     *
+     * @param  array<string, string>  $otherAnswers  by key, e.g. ['messages.hello' => 'Hallo']
+     */
+    function fakeAiTranslations(array $otherAnswers = []): FakeTextGateway
     {
-        return Ai::fakeAgent(aiProviderAgentClass(), function (string $prompt): string {
+        return Ai::fakeAgent(aiProviderAgentClass(), function (string $prompt) use ($otherAnswers): string {
             preg_match('#<target_language>(.+?)</target_language>#', $prompt, $language);
             preg_match_all('/^  - `(.+?)`: """(.*?)"""/ms', $prompt, $strings, PREG_SET_ORDER);
-            $items = array_map(
-                fn (array $string): string => "<item><key>{$string[1]}</key><trx><![CDATA[[{$language[1]}] {$string[2]}]]></trx></item>",
-                $strings
-            );
+            $items = '';
+            foreach ($strings as [, $key, $text]) {
+                $translation = $otherAnswers[$key] ?? "[{$language[1]}] {$text}";
+                $items .= "<item><key>{$key}</key><trx><![CDATA[{$translation}]]></trx></item>";
+            }
 
-            return '<translations>'.implode('', $items).'</translations>';
+            return "<translations>{$items}</translations>";
         });
     }
 

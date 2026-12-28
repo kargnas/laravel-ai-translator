@@ -83,7 +83,7 @@ Whether you're working on a personal project or a large-scale application, Larav
 - Efficiently processes large language files, saving time and effort
 - Respects Laravel's localization system, ensuring compatibility with your existing setup
 - Chunking functionality for cost-effective translations: Processes multiple strings in a single AI request, significantly reducing API costs and improving efficiency
-- String validation to ensure translation accuracy: Automatically checks and validates AI translations to catch and correct any errors or mistranslations
+- String validation to ensure translation accuracy: Checks every AI translation for missing text, lost variables, and lost HTML tags. A string that fails is not saved, and its old translation stays. The command shows the reason and exits with `1`. The next run asks again for strings that have no translation or whose source text changed. Set `ai.retries` to ask again in the same run
 
 Also, this tool is designed to translate your language files intelligently:
 

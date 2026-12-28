@@ -32,6 +32,9 @@ class ConsensusTranslator implements Translator
 
     protected $onTokenUsage = null;
 
+    /** @var array<string, string> */
+    protected array $failures = [];
+
     /** @var array<string, int> */
     protected array $tokenUsage = [
         'input_tokens' => 0,
@@ -110,11 +113,19 @@ class ConsensusTranslator implements Translator
         return $this;
     }
 
-    /** @return array<int, LocalizedString> */
+    /** {@inheritDoc} */
+    public function getFailures(): array
+    {
+        return $this->failures;
+    }
+
+    /** {@inheritDoc} */
     public function translate(): array
     {
         $this->resetTokenUsage();
+        $this->failures = [];
         $candidates = [];
+        $lastFailure = 'no translator is configured';
 
         foreach ($this->translatorConfigs as $index => $config) {
             $provider = new AIProvider(
@@ -143,6 +154,7 @@ class ConsensusTranslator implements Translator
             try {
                 $items = $provider->translate();
             } catch (TranslationFailedException $exception) {
+                $lastFailure = $exception->getMessage();
                 $this->addTokenUsage($provider->getTokenUsage());
                 $this->emitTokenUsage(false);
 
@@ -152,6 +164,8 @@ class ConsensusTranslator implements Translator
                 $this->emitProgress($message);
 
                 continue;
+            } finally {
+                $this->failures += $provider->getFailures();
             }
 
             $this->addTokenUsage($provider->getTokenUsage());
@@ -165,9 +179,13 @@ class ConsensusTranslator implements Translator
             $translatorCount = count($this->translatorConfigs);
 
             throw new TranslationFailedException(
-                "All {$translatorCount} consensus translators failed for {$this->filename} into {$this->targetLocale}."
+                "All {$translatorCount} consensus translators failed for {$this->filename} into {$this->targetLocale}: {$lastFailure}"
             );
         }
+
+        // One usable answer is enough, whichever translator gave it.
+        $itemsByKey = $this->candidateMap($candidates);
+        $this->failures = array_diff_key($this->failures, $itemsByKey);
 
         if (count($candidates) === 1) {
             $this->emitTokenUsage(true);
@@ -189,7 +207,7 @@ class ConsensusTranslator implements Translator
             $this->emitProgress($message);
             $this->emitTokenUsage(true);
 
-            return array_values($candidates)[0];
+            return array_map(fn (array $items): LocalizedString => reset($items), array_values($itemsByKey));
         }
     }
 

@@ -175,6 +175,8 @@ class TranslateJson extends Command
             );
         }
 
+        $this->failedChunkCount = 0;
+
         // Execute translation
         $this->translate($maxContextItems);
 
@@ -324,25 +326,24 @@ class TranslateJson extends Command
 
         $sourceStrings = $sourceTransformer->flatten();
         $stateStringList = $sourceStrings;
-        $seedStateKeys = collect($sourceStrings)
-            ->filter(fn ($value, $key) => $targetTransformer->isTranslated($key))
-            ->keys()
-            ->all();
         $untranslatedStrings = collect($sourceStrings)
             ->filter(fn ($v, $k) => ! $targetTransformer->isTranslated($k))
             ->toArray();
 
         $changeDetector = new ChangeDetector;
+        $changedStrings = $changeDetector->changedAgainstState(
+            $sourceStrings,
+            $this->sourceLocale,
+            $locale
+        );
+        $stringsToTranslate = $untranslatedStrings + $changedStrings;
+
         if ($this->option('force-retranslate')) {
-            $stringsToTranslate = $sourceStrings;
-        } else {
-            $changedStrings = $changeDetector->changedAgainstState(
-                $sourceStrings,
-                $this->sourceLocale,
-                $locale
-            );
-            $stringsToTranslate = $untranslatedStrings + $changedStrings;
+            // A blank source has nothing to translate again.
+            $stringsToTranslate += array_filter($sourceStrings, fn ($text) => trim((string) $text) !== '');
         }
+
+        $seedStateKeys = array_keys(array_diff_key($sourceStrings, $stringsToTranslate));
 
         if (count($stringsToTranslate) === 0) {
             $changeDetector->saveState($seedStateKeys, $stateStringList, $this->sourceLocale, $locale);
@@ -426,10 +427,14 @@ class TranslateJson extends Command
                     $usage = $translator->getTokenUsage();
                     $this->updateTokenUsageTotals($usage);
 
+                    if ($translator->getFailures() !== []) {
+                        $this->failedChunkCount++;
+                    }
                 } catch (\Exception $e) {
                     $this->failedChunkCount++;
                     $this->error('Translation failed: '.$e->getMessage());
                 }
+                $this->reportFailures($translator, $targetTransformer->isTranslated(...));
             });
 
         // Display translation summary

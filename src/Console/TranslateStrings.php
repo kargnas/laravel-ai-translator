@@ -186,6 +186,8 @@ class TranslateStrings extends Command
             );
         }
 
+        $this->failedChunkCount = 0;
+
         // Execute translation
         $this->translate($maxContextItems);
 
@@ -320,34 +322,34 @@ class TranslateStrings extends Command
                     $stateStringList["{$filePrefix}.{$key}"] = $value;
                 }
 
-                $seedStateKeys = collect($sourceStringList)
-                    ->filter(fn ($value, $key) => $targetStringTransformer->isTranslated($key))
-                    ->keys()
-                    ->map(fn ($key) => "{$filePrefix}.{$key}")
-                    ->all();
-
                 $untranslatedStringList = collect($sourceStringList)
                     ->filter(fn ($value, $key) => ! $targetStringTransformer->isTranslated($key))
                     ->toArray();
 
-                if ($this->option('force-retranslate')) {
-                    $candidateStringList = $sourceStringList;
-                } else {
-                    $changedStateStrings = $changeDetector->changedAgainstState(
-                        $stateStringList,
-                        $this->sourceLocale,
-                        $locale
-                    );
-                    $changedStringList = [];
+                $changedStateStrings = $changeDetector->changedAgainstState(
+                    $stateStringList,
+                    $this->sourceLocale,
+                    $locale
+                );
+                $changedStringList = [];
 
-                    foreach ($changedStateStrings as $key => $value) {
-                        $localKey = substr($key, strlen($filePrefix) + 1);
-                        $changedStringList[$localKey] = $value;
-                    }
-
-                    $candidateStringList = $untranslatedStringList + $changedStringList;
+                foreach ($changedStateStrings as $key => $value) {
+                    $localKey = substr($key, strlen($filePrefix) + 1);
+                    $changedStringList[$localKey] = $value;
                 }
 
+                $candidateStringList = $untranslatedStringList + $changedStringList;
+
+                if ($this->option('force-retranslate')) {
+                    // A blank source has nothing to translate again.
+                    $candidateStringList += array_filter($sourceStringList, fn ($text) => trim((string) $text) !== '');
+                }
+
+                $seedStateKeys = collect($sourceStringList)
+                    ->diffKeys($candidateStringList)
+                    ->keys()
+                    ->map(fn ($key) => "{$filePrefix}.{$key}")
+                    ->all();
                 $sourceStringList = $candidateStringList;
 
                 // Skip if no items to translate
@@ -434,10 +436,14 @@ class TranslateStrings extends Command
                             $usage = $translator->getTokenUsage();
                             $this->updateTokenUsageTotals($usage);
 
+                            if ($translator->getFailures() !== []) {
+                                $this->failedChunkCount++;
+                            }
                         } catch (\Exception $e) {
                             $this->failedChunkCount++;
                             $this->error('Translation failed: '.$e->getMessage());
                         }
+                        $this->reportFailures($translator, $targetStringTransformer->isTranslated(...), "{$filePrefix}.");
                     });
             }
 

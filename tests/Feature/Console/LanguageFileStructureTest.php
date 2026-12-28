@@ -112,6 +112,12 @@ test('adding a key to a nested translation leaves the rest of the file in place'
     ]);
 });
 
+test('a backslash does not break the file', function (string $text) {
+    $translated = translateToKorean($this->langPath, source: ['old' => 'Old', $text => $text], existing: ['old' => $text]);
+
+    expect($translated)->toBe(['old' => $text, $text => "[Korean] {$text}"]);
+})->with(['before a quote' => "N\\'y va pas", 'at the end' => 'C:\\', 'two in a row' => '\\\\server\\share']);
+
 test('a translation that already uses dot keys keeps using them', function () {
     $translated = translateToKorean(
         $this->langPath,

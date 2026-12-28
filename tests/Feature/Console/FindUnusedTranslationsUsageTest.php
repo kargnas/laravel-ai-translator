@@ -121,6 +121,18 @@ test('deleting an unused JSON key leaves every other translation as it is', func
         ->and(require "{$this->project}/lang/ko/shop.php")->toBe(['title' => '가게']);
 })->with(['Old words', 'Old sentence.', 'nav.old', '404', '0', 'empty key' => '']);
 
+test('deleting an unused PHP key keeps the backslashes of the other translations', function () {
+    $used = ['folder' => 'C:\\', 'quote' => "N\\'y va pas"];
+    unusedKeys($this->project, [
+        'lang/en/shop.php' => ['old' => 'x'] + $used,
+        'lang/ko/shop.php' => ['old' => 'x'] + $used,
+        'app/Page.php' => "<?php __('shop.folder'); __('shop.quote');",
+    ], ['--force' => true]);
+
+    expect(require "{$this->project}/lang/en/shop.php")->toBe($used)
+        ->and(require "{$this->project}/lang/ko/shop.php")->toBe($used);
+});
+
 test('JSON sentences are found whatever characters they have', function () {
     $sentences = ["Don't have an account?", "It's done.", 'Save (draft)', 'Say "hi"', "First line\nSecond line", 'App\Models\User'];
 

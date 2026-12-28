@@ -871,11 +871,11 @@ class FindUnusedTranslations extends Command
 
         $items = [];
         foreach ($array as $key => $value) {
-            $formattedKey = is_int($key) ? $key : "'".str_replace("'", "\\'", $key)."'";
+            $formattedKey = var_export($key, true);
             if (is_array($value)) {
                 $items[] = $indent."    {$formattedKey} => ".$this->arrayExport($value, $level + 1);
             } else {
-                $formattedValue = "'".str_replace("'", "\\'", $value)."'";
+                $formattedValue = var_export((string) $value, true);
                 $items[] = $indent."    {$formattedKey} => {$formattedValue}";
             }
         }

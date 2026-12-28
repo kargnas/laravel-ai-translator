@@ -206,8 +206,8 @@ class CleanCommand extends Command
                 continue;
             }
             
-            // Skip any directory that starts with underscore (like _backup)
-            if (str_starts_with($locale, '_')) {
+            // Skip backups: _backup from this command and backup-before-unused from find-unused
+            if (str_starts_with($locale, '_') || str_starts_with($locale, 'backup')) {
                 continue;
             }
             

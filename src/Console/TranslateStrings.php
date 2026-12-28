@@ -710,7 +710,11 @@ class TranslateStrings extends Command
             return is_dir($root.'/'.$directory) && ! str_starts_with($directory, '_');
         });
 
-        return collect($directories)->values()->toArray();
+        // find-unused의 백업 디렉토리 backup-before-unused 제외
+        return collect($directories)
+            ->reject(fn (string $directory): bool => str_starts_with($directory, 'backup'))
+            ->values()
+            ->toArray();
     }
 
     /**
